@@ -1,5 +1,5 @@
 const AUTH_URL = "https://nro.legalistech.xyz:8443/__api/api/gate01/auth?api=signin";
-const RPC_URL = "https://nro.legalistech.xyz:8443/__api/s/3/rpc";
+const RPC_URL = "https://nro.legalistech.xyz:8443/__api/s/2/rpc";
 const USERNAME = process.env.GAME_USER;
 const PASSWORD = process.env.GAME_PASS;
 
