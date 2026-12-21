@@ -21,7 +21,7 @@ function sleep(ms) {
     return new Promise(r => setTimeout(r, ms));
 }
 
-function randomDelayMs(minMs = 3000, maxMs = 7000) {
+function randomDelayMs(minMs = 10000, maxMs = 12000) {
     return minMs + Math.floor(Math.random() * (maxMs - minMs + 1));
 }
 
