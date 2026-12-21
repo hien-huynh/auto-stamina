@@ -341,7 +341,7 @@ async function huntTargetAcrossStages({
             continue;
         }
 
-        const fightWaitMs = randomDelayMs(3000, 7000);
+        const fightWaitMs = randomDelayMs(7000, 10000);
         await sleep(fightWaitMs);
 
         const aRes = await postRpc("AfterFight", [bRes.data.sign, true, 3]);
