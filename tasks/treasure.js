@@ -12,11 +12,15 @@ const PLUNDER_CFG = {
     preCheckEarlyPassWins: 2,
     maxScenarioCount: 30,
     enableAutoSkill: true,
+    autoBuyPlunderTimes: true,
+    maxBuyCount: 5,
+    maxBuyPrice: 100,
     searchMinDelayMs: 3000,
     searchMaxDelayMs: 3500,
     emptyRetryDelayMs: 3200,
     maxSearchPerTurn: 120,
-    maxConsecutiveEmpty: 10
+    maxConsecutiveEmpty: 10,
+    maxErrorsPerSession: 8
 };
 
 async function runAutoOccupyBoneTreasureIf1AM(client, sortedHeros, heroMap) {
@@ -173,13 +177,8 @@ async function runAutoPlunderTreasureAt9AM(client, configs, { playerAttr, herosO
     const dc = (dailyRes.ok && dailyRes.data && dailyRes.data.dailyCount) ? dailyRes.data.dailyCount : {};
     const vipLv = Number(playerAttr && playerAttr.vip_lv) || 0;
     const plunderMax = 2 + vipLv;
-    const plunderUsed = Number(dc.PLUNDER_COUNT) || 0;
-    const plunderRemain = Math.max(0, plunderMax - plunderUsed);
-
-    if (plunderRemain <= 0) {
-        console.log(`[CUOP-CD] Đã hết lượt cướp hôm nay (${plunderUsed}/${plunderMax}).`);
-        return { skipped: false, wins: 0, totalKC: 0, totalGold: 0 };
-    }
+    let plunderUsed = Number(dc.PLUNDER_COUNT) || 0;
+    let plunderRemain = Math.max(0, plunderMax - plunderUsed);
 
     const armyArr = engine.buildMineralAttackLineup(sb);
     if (armyArr.length === 0) {
@@ -189,14 +188,88 @@ async function runAutoPlunderTreasureAt9AM(client, configs, { playerAttr, herosO
 
     const findCost = Number(sb.MineralData.FIND_GOLD) || 200;
     let curGold = Number(playerAttr && playerAttr.gold) || 0;
+    let curStone = Number(playerAttr && playerAttr.stone) || 0;
     const skippedHardIds = Object.create(null);
+
+    async function tryBuyPlunderTurns(buysInSession) {
+        if (!PLUNDER_CFG.autoBuyPlunderTimes) {
+            return { bought: false, reason: "Đã tắt autoBuyPlunderTimes" };
+        }
+        if (PLUNDER_CFG.maxBuyCount !== null && buysInSession >= Number(PLUNDER_CFG.maxBuyCount)) {
+            return { bought: false, reason: `Đạt giới hạn mua phiên (${buysInSession}/${PLUNDER_CFG.maxBuyCount})` };
+        }
+
+        const goodsId = (sb.ConfigGoods2 && sb.ConfigGoods2.ID_PLUNDER_BUY) ? sb.ConfigGoods2.ID_PLUNDER_BUY : 10001;
+        const cRes = await client.postRpc("DailyGet", ["PLAYER_GOODS2_COUNT_ID_10001"]);
+        if (!cRes.ok || !cRes.data) {
+            return { bought: false, reason: `Lỗi đọc lượt mua (${cRes.error || "lỗi"})` };
+        }
+
+        const boughtToday = Number(cRes.data.value) || 0;
+        const maxBuyToday = vipLv + 1;
+        if (boughtToday >= maxBuyToday) {
+            return { bought: false, reason: `Hết lượt mua VIP trong ngày (${boughtToday}/${maxBuyToday})` };
+        }
+
+        const good = (sb.Config && sb.Config.goods2 && sb.Config.goods2[goodsId]) ? sb.Config.goods2[goodsId][boughtToday + 1] : null;
+        if (!good) {
+            return { bought: false, reason: `Không còn gói mua kế tiếp (${boughtToday}/${maxBuyToday})` };
+        }
+
+        const price = Number(good.price) || 0;
+        const addTurns = Number(good.value) || 1;
+        if (PLUNDER_CFG.maxBuyPrice !== null && price > Number(PLUNDER_CFG.maxBuyPrice)) {
+            return { bought: false, reason: `Giá mua (${price} KC) vượt maxBuyPrice (${PLUNDER_CFG.maxBuyPrice})` };
+        }
+
+        const pInfoRes = await client.postRpc("PlayerInfo", []);
+        if (pInfoRes.ok && pInfoRes.data && pInfoRes.data.player_attr) {
+            const a = pInfoRes.data.player_attr;
+            if (a.stone !== undefined) curStone = Number(a.stone);
+            if (a.gold !== undefined) curGold = Number(a.gold);
+        }
+        if (curStone < price) {
+            return { bought: false, reason: `Không đủ Kim Cương (Có ${curStone}, cần ${price})` };
+        }
+
+        console.log(`[CUOP-CD] Hết lượt -> Mua thêm +${addTurns} lượt (lần ${boughtToday + 1}/${maxBuyToday}, giá ${price} KC)...`);
+        const bRes = await client.postRpc("BuyGoods2", [goodsId]);
+        if (!bRes.ok) {
+            return { bought: false, reason: `Server từ chối mua: ${bRes.error || "lỗi"}` };
+        }
+
+        curStone = Math.max(0, curStone - price);
+        const pcRes = await client.postRpc("DailyGet", ["PLUNDER_COUNT"]);
+        if (pcRes.ok && pcRes.data) {
+            plunderUsed = Number(pcRes.data.value) || 0;
+            plunderRemain = Math.max(0, plunderMax - plunderUsed);
+        } else {
+            plunderRemain += addTurns;
+        }
+        console.log(`[CUOP-CD] Mua thành công +${addTurns} lượt (-${price} KC) | Lượt còn: ${plunderRemain} | Đã mua: ${boughtToday + 1}/${maxBuyToday}`);
+        return { bought: true, price, addTurns };
+    }
 
     let wins = 0;
     let totalKC = 0;
     let totalGold = 0;
+    let buysInSession = 0;
+    let foughtCount = 0;
+    let errCount = 0;
 
-    for (let turn = 1; turn <= plunderRemain; turn++) {
-        console.log(`\n[CUOP-CD] --- Lượt ${turn}/${plunderRemain} | Vàng: ${curGold.toLocaleString()} ---`);
+    while (true) {
+        if (plunderRemain <= 0) {
+            const buyRes = await tryBuyPlunderTurns(buysInSession);
+            if (!buyRes.bought) {
+                console.log(`[CUOP-CD] Dừng: ${buyRes.reason}.`);
+                break;
+            }
+            buysInSession++;
+            await sleep(400);
+            continue;
+        }
+
+        console.log(`\n[CUOP-CD] --- Trận #${foughtCount + 1} | Lượt còn: ${plunderRemain} | Vàng: ${curGold.toLocaleString()} ---`);
         let matched = null;
         let searchesTurn = 0;
         let emptySeq = 0;
@@ -221,7 +294,7 @@ async function runAutoPlunderTreasureAt9AM(client, configs, { playerAttr, herosO
             if (!sRes.ok) {
                 console.log(`[CUOP-CD] SearchTreasure lỗi: ${sRes.error || "lỗi"}`);
                 if (String(sRes.error || "").toLowerCase().includes("hết lượt")) {
-                    fatal = true;
+                    plunderRemain = 0;
                     break;
                 }
                 await sleep(PLUNDER_CFG.emptyRetryDelayMs);
@@ -259,7 +332,8 @@ async function runAutoPlunderTreasureAt9AM(client, configs, { playerAttr, herosO
             break;
         }
 
-        if (fatal || !matched) break;
+        if (fatal) break;
+        if (!matched) continue;
 
         // Soi nhà địch trước khi đánh (giống thao tác tay)
         await sleep(randomDelayMs(800, 1400));
@@ -298,8 +372,16 @@ async function runAutoPlunderTreasureAt9AM(client, configs, { playerAttr, herosO
         ]);
 
         if (!beforeRes.ok || !beforeRes.data || !beforeRes.data.sign) {
-            console.log(`[CUOP-CD] BeforePlunderTreasure lỗi: ${beforeRes.error || "lỗi"}`);
-            break;
+            const bErr = String(beforeRes.error || "lỗi");
+            console.log(`[CUOP-CD] BeforePlunderTreasure lỗi: ${bErr}`);
+            if (bErr.toLowerCase().includes("hết lượt") || bErr.toLowerCase().includes("lượt")) {
+                plunderRemain = 0;
+                continue;
+            }
+            errCount++;
+            if (errCount >= PLUNDER_CFG.maxErrorsPerSession) break;
+            await sleep(PLUNDER_CFG.emptyRetryDelayMs);
+            continue;
         }
 
         const signCode = beforeRes.data.sign;
@@ -338,9 +420,13 @@ async function runAutoPlunderTreasureAt9AM(client, configs, { playerAttr, herosO
         const afterRes = await client.postRpc("AfterPlunderTreasure", [signCode, 1, fightData]);
         if (!afterRes.ok) {
             console.log(`[CUOP-CD] AfterPlunderTreasure lỗi: ${afterRes.error || "lỗi"}`);
+            errCount++;
+            if (errCount >= PLUNDER_CFG.maxErrorsPerSession) break;
             continue;
         }
 
+        errCount = 0;
+        foughtCount++;
         const d = afterRes.data || {};
         const isWin = d.server_result !== 0;
         const lootGold = Number(d.gold) || 0;
@@ -350,7 +436,8 @@ async function runAutoPlunderTreasureAt9AM(client, configs, { playerAttr, herosO
             totalGold += lootGold;
             totalKC += lootKC;
         }
-        console.log(`[CUOP-CD] Kết quả: ${isWin ? "THẮNG" : "THUA"} | +${lootKC} KC, +${lootGold.toLocaleString()} Vàng`);
+        plunderRemain = Math.max(0, plunderRemain - 1);
+        console.log(`[CUOP-CD] Kết quả: ${isWin ? "THẮNG" : "THUA"} | +${lootKC} KC, +${lootGold.toLocaleString()} Vàng | Lượt còn lại: ${plunderRemain}`);
         await sleep(randomDelayMs(1500, 2500));
     }
 
