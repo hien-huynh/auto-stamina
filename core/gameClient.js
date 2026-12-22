@@ -31,7 +31,8 @@ function getVietnamTimeInfo() {
 async function loadGameConfigs() {
     const res = await fetch(CONFIG_URL);
     if (!res.ok) throw new Error(`Không tải được ConfigData.json: HTTP ${res.status}`);
-    const raw = await res.json();
+    const rawText = await res.text();
+    const raw = JSON.parse(rawText);
 
     const heroMap = Object.create(null);
     for (const h of (raw.hero || [])) heroMap[Number(h.id)] = h;
@@ -55,7 +56,7 @@ async function loadGameConfigs() {
         if (gv && gv.k) globalVarMap[String(gv.k)] = gv.v_string;
     }
 
-    return { heroMap, heroQualityMap, equipMap, itemMap, chapterMap, globalVarMap };
+    return { heroMap, heroQualityMap, equipMap, itemMap, chapterMap, globalVarMap, rawText };
 }
 
 function buildLineupCsv(sortedHeros) {
@@ -175,7 +176,9 @@ function createGameClient({ username, password, serverId = 0 } = {}) {
             sp: Number(attr.sp) || 0,
             teamLv: Number(attr.team_lv) || 0,
             gold: Number(attr.gold) || 0,
-            stone: Number(attr.stone) || 0
+            stone: Number(attr.stone) || 0,
+            vipLv: Number(attr.vip_lv) || 0,
+            rawAttr: attr
         };
     }
 
@@ -226,7 +229,14 @@ function createGameClient({ username, password, serverId = 0 } = {}) {
             });
 
         const lineupCsv = buildLineupCsv(heros);
-        return { heros, lineupCsv, ownedItems, ownedEquips };
+        return {
+            heros,
+            lineupCsv,
+            ownedItems,
+            ownedEquips,
+            herosObj: herosRes.data.heros,
+            bagData: bagRes.data
+        };
     }
 
     return {
