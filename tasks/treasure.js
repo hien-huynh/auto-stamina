@@ -211,14 +211,9 @@ async function runAutoPlunderTreasureAt9AM(client, configs, { playerAttr, herosO
         }
 
         const boughtToday = Number(cRes.data.value) || 0;
-        const maxBuyToday = vipLv + 1;
-        if (boughtToday >= maxBuyToday) {
-            return { bought: false, reason: `Hết lượt mua VIP trong ngày (${boughtToday}/${maxBuyToday})` };
-        }
-
         const good = (sb.Config && sb.Config.goods2 && sb.Config.goods2[goodsId]) ? sb.Config.goods2[goodsId][boughtToday + 1] : null;
         if (!good) {
-            return { bought: false, reason: `Không còn gói mua kế tiếp (${boughtToday}/${maxBuyToday})` };
+            return { bought: false, reason: `Không còn gói mua kế tiếp (đã mua ${boughtToday} lần)` };
         }
 
         const price = Number(good.price) || 0;
@@ -237,7 +232,7 @@ async function runAutoPlunderTreasureAt9AM(client, configs, { playerAttr, herosO
             return { bought: false, reason: `Không đủ Kim Cương (Có ${curStone}, cần ${price})` };
         }
 
-        console.log(`[CUOP-CD] Hết lượt -> Mua thêm +${addTurns} lượt (lần ${boughtToday + 1}/${maxBuyToday}, giá ${price} KC)...`);
+        console.log(`[CUOP-CD] Hết lượt -> Mua thêm +${addTurns} lượt (lần thứ ${boughtToday + 1}, giá ${price} KC)...`);
         const bRes = await client.postRpc("BuyGoods2", [goodsId]);
         if (!bRes.ok) {
             return { bought: false, reason: `Server từ chối mua: ${bRes.error || "lỗi"}` };
@@ -251,7 +246,7 @@ async function runAutoPlunderTreasureAt9AM(client, configs, { playerAttr, herosO
         } else {
             plunderRemain += addTurns;
         }
-        console.log(`[CUOP-CD] Mua thành công +${addTurns} lượt (-${price} KC) | Lượt còn: ${plunderRemain} | Đã mua: ${boughtToday + 1}/${maxBuyToday}`);
+        console.log(`[CUOP-CD] Mua thành công +${addTurns} lượt (-${price} KC) | Lượt còn: ${plunderRemain} | Đã mua: ${boughtToday + 1} lần`);
         return { bought: true, price, addTurns };
     }
 
