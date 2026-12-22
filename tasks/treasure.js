@@ -4,6 +4,11 @@ const engine = require("../core/headlessBattleEngine");
 const TREASURE_TYPE_BONE = 3; // MineralData.HOLD_LIN = 3 (Khai thác xương)
 const TREASURE_MAX_SLOTS = 3;
 
+function isOutOfPlunderTurnsMsg(msg) {
+    const lower = String(msg || "").toLowerCase();
+    return lower.includes("hết lượt") || lower.includes("hết số lần") || lower.includes("cướp đoạt") || lower.includes("lượt cướp") || lower.includes("lượt đoạt");
+}
+
 const PLUNDER_CFG = {
     targetDiamonds: 20,
     preCheckEnabled: true,
@@ -293,8 +298,13 @@ async function runAutoPlunderTreasureAt9AM(client, configs, { playerAttr, herosO
 
             if (!sRes.ok) {
                 console.log(`[CUOP-CD] SearchTreasure lỗi: ${sRes.error || "lỗi"}`);
-                if (String(sRes.error || "").toLowerCase().includes("hết lượt")) {
+                if (isOutOfPlunderTurnsMsg(sRes.error)) {
                     plunderRemain = 0;
+                    break;
+                }
+                errCount++;
+                if (errCount >= PLUNDER_CFG.maxErrorsPerSession) {
+                    fatal = true;
                     break;
                 }
                 await sleep(PLUNDER_CFG.emptyRetryDelayMs);
@@ -374,7 +384,7 @@ async function runAutoPlunderTreasureAt9AM(client, configs, { playerAttr, herosO
         if (!beforeRes.ok || !beforeRes.data || !beforeRes.data.sign) {
             const bErr = String(beforeRes.error || "lỗi");
             console.log(`[CUOP-CD] BeforePlunderTreasure lỗi: ${bErr}`);
-            if (bErr.toLowerCase().includes("hết lượt") || bErr.toLowerCase().includes("lượt")) {
+            if (isOutOfPlunderTurnsMsg(bErr)) {
                 plunderRemain = 0;
                 continue;
             }
