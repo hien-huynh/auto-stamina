@@ -229,16 +229,28 @@ async function runKageArenaOnce(client, heros, serverSec) {
 
 async function runAutoArenaAll3(client, heros) {
     console.log("\n[ARENA] Bắt đầu đánh 1 lượt cả 3 đấu trường (Thường / Giới Hạn / Lôi Đài Kage)...");
-    const serverSec = await getServerSec(client);
+    let serverSec = Math.floor(Date.now() / 1000);
+    try {
+        serverSec = await getServerSec(client);
+    } catch (_e) {}
+
+    const runSafe = async (label, fn) => {
+        try {
+            return await fn();
+        } catch (err) {
+            console.log(`[${label}] Lỗi ngoại lệ (${err && err.message ? err.message : err}) -> Bỏ qua.`);
+            return { ok: false, reason: "EXCEPTION" };
+        }
+    };
+
     const results = [];
-
-    results.push(await runNormalArenaOnce(client, heros, serverSec));
+    results.push(await runSafe("ARENA-THUONG", () => runNormalArenaOnce(client, heros, serverSec)));
     await sleep(randomDelayMs(600, 1200));
 
-    results.push(await runLimitedArenaOnce(client, heros, serverSec));
+    results.push(await runSafe("ARENA-GIOIHAN", () => runLimitedArenaOnce(client, heros, serverSec)));
     await sleep(randomDelayMs(600, 1200));
 
-    results.push(await runKageArenaOnce(client, heros, serverSec));
+    results.push(await runSafe("ARENA-KAGE", () => runKageArenaOnce(client, heros, serverSec)));
 
     const fought = results.filter((r) => r && r.ok).length;
     const wins = results.filter((r) => r && r.ok && r.win).length;
