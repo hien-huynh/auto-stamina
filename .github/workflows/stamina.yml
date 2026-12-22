@@ -11,7 +11,7 @@ on:
 
 jobs:
   check:
-    runs-on: ubuntu-slim
+    runs-on: ubuntu-latest
     steps:
       - name: Tải code từ repo
         uses: actions/checkout@v4
