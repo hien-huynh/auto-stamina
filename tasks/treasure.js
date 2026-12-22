@@ -121,7 +121,7 @@ async function runAutoOccupyBoneTreasureIf1AM(client, sortedHeros, heroMap) {
     }
 }
 
-async function runAutoPlunderTreasureAt9AM(client, rawConfigText, { playerAttr, herosObj, bagData }) {
+async function runAutoPlunderTreasureAt9AM(client, configs, { playerAttr, herosObj, bagData }) {
     const vnTime = getVietnamTimeInfo();
     const forceRun = process.env.FORCE_PLUNDER === "1";
 
@@ -132,7 +132,11 @@ async function runAutoPlunderTreasureAt9AM(client, rawConfigText, { playerAttr, 
 
     console.log(`\n[CUOP-CD] Giờ VN hiện tại: ${vnTime.formatted}${forceRun ? " (FORCE_PLUNDER=1)" : ""} -> Bắt đầu Cướp cứ điểm (>= ${PLUNDER_CFG.targetDiamonds} KC)...`);
 
-    const sb = await engine.getHeadlessEngine(rawConfigText);
+    const sb = await engine.getHeadlessEngine(configs.rawText, {
+        gameBundleUrl: configs.gameBundleUrl,
+        nrpatchBundleUrl: configs.nrpatchBundleUrl,
+        nrpatchText: configs.nrpatchText
+    });
     const [timeRes, dailyRes, multiRes, secretsRes, lineupRes] = await Promise.all([
         client.postRpc("Time", []),
         client.postRpc("DailyInfo", []),
