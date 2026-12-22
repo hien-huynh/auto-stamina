@@ -1,6 +1,6 @@
 const { MIN_SP_TO_CONTINUE, loadGameConfigs, createGameClient } = require("./core/gameClient");
 const supabase = require("./core/supabaseClient");
-const { runAutoOccupyBoneTreasureIf1AM } = require("./tasks/treasure");
+const { runAutoOccupyBoneTreasureIf1AM, runAutoPlunderTreasureAt9AM } = require("./tasks/treasure");
 const { runHuntTargetsAndDefaults } = require("./tasks/huntFragments");
 
 async function runAccountSession(account, configs, sbCatalogMap) {
@@ -30,11 +30,20 @@ async function runAccountSession(account, configs, sbCatalogMap) {
         spBefore = playerState.sp;
         spAfter = playerState.sp;
 
-        const { heros, lineupCsv, ownedItems, ownedEquips } = await client.fetchHerosAndBag();
+        const { heros, lineupCsv, ownedItems, ownedEquips, herosObj, bagData } = await client.fetchHerosAndBag();
         console.log(`   -> Team Lv.${playerState.teamLv} | SP: ${playerState.sp} | Số Ninja: ${heros.length} | Đội hình quét: [${lineupCsv}]`);
 
         // Chiếm cứ điểm Khai thác xương nếu đúng khung giờ VN (01:00-01:59 hoặc 05:00-05:30)
         await runAutoOccupyBoneTreasureIf1AM(client, heros, configs.heroMap);
+
+        // Cướp cứ điểm (>= 20 KC) nếu đúng khung giờ VN (09:00-09:59)
+        const plunderRes = await runAutoPlunderTreasureAt9AM(client, configs.rawText, {
+            playerAttr: playerState.rawAttr,
+            herosObj,
+            bagData
+        });
+
+        const plunderNote = (!plunderRes.skipped) ? ` | Cướp CĐ: ${plunderRes.wins} trận (+${plunderRes.totalKC} KC)` : "";
 
         if (playerState.sp < MIN_SP_TO_CONTINUE) {
             console.log(`[DỪNG] Thể lực ban đầu quá thấp (${playerState.sp} < ${MIN_SP_TO_CONTINUE} SP). Kết thúc phiên của [${label}].`);
@@ -48,7 +57,7 @@ async function runAccountSession(account, configs, sbCatalogMap) {
                 sp_after: spBefore,
                 collected: [],
                 status: "success",
-                summary: `Bỏ qua quét vì SP thấp (${spBefore} < ${MIN_SP_TO_CONTINUE})`
+                summary: `Bỏ qua quét vì SP thấp (${spBefore} < ${MIN_SP_TO_CONTINUE})` + plunderNote
             });
             return;
         }
@@ -68,6 +77,7 @@ async function runAccountSession(account, configs, sbCatalogMap) {
         spAfter = huntOut.spAfter;
 
         const collectedArr = Object.values(collectedMap);
+        const fragSum = collectedArr.reduce((s, x) => s + x.gained, 0);
         await supabase.insertRunLog({
             account_id: account.id || null,
             account_label: label,
@@ -78,9 +88,7 @@ async function runAccountSession(account, configs, sbCatalogMap) {
             sp_after: spAfter,
             collected: collectedArr,
             status: "success",
-            summary: collectedArr.length > 0
-                ? `Thu thập ${collectedArr.reduce((s, x) => s + x.gained, 0)} mảnh/thuật`
-                : "Hoàn tất phiên (không có mảnh mới)"
+            summary: (fragSum > 0 ? `Thu thập ${fragSum} mảnh/thuật` : "Hoàn tất phiên (không có mảnh mới)") + plunderNote
         });
         console.log(`\n=== HOÀN TẤT PHIÊN CỦA [${label}] ===`);
     } catch (err) {
