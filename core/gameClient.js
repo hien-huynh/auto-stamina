@@ -1,0 +1,249 @@
+const AUTH_URL = "https://nro.legalistech.xyz:8443/__api/api/gate01/auth?api=signin";
+const DEFAULT_RPC_URL = process.env.GAME_SERVER_URL || "https://nro.legalistech.xyz:8443/__api/s/2/rpc";
+const CONFIG_URL = "https://nro.legalistech.xyz:8443/res_vn/ConfigData.json";
+
+const CLIENT_V = "web:apk";
+const CLIENT_NRB = "c65b61bf8f64";
+const MIN_SP_TO_CONTINUE = 6;
+
+function sleep(ms) {
+    return new Promise((r) => setTimeout(r, ms));
+}
+
+function randomDelayMs(minMs = 10000, maxMs = 12000) {
+    return minMs + Math.floor(Math.random() * (maxMs - minMs + 1));
+}
+
+function isRateLimitMessage(msg) {
+    const s = String(msg || "").toLowerCase();
+    return s.includes("too fast") || s.includes("quá nhanh") || s.includes("rate") || s.includes("frequent") || s.includes("busy") || s.includes("thao tác");
+}
+
+function getVietnamTimeInfo() {
+    const vnDate = new Date(Date.now() + 7 * 60 * 60 * 1000);
+    const hour = vnDate.getUTCHours();
+    const minute = vnDate.getUTCMinutes();
+    const hh = String(hour).padStart(2, "0");
+    const mm = String(minute).padStart(2, "0");
+    return { hour, minute, formatted: `${hh}:${mm} (UTC+7)` };
+}
+
+async function loadGameConfigs() {
+    const res = await fetch(CONFIG_URL);
+    if (!res.ok) throw new Error(`Không tải được ConfigData.json: HTTP ${res.status}`);
+    const raw = await res.json();
+
+    const heroMap = Object.create(null);
+    for (const h of (raw.hero || [])) heroMap[Number(h.id)] = h;
+
+    const heroQualityMap = Object.create(null);
+    for (const q of (raw.hero_quality || [])) {
+        heroQualityMap[`${Number(q.hero_id)}_${Number(q.quality)}`] = q;
+    }
+
+    const equipMap = Object.create(null);
+    for (const e of (raw.equip || [])) equipMap[Number(e.id)] = e;
+
+    const itemMap = Object.create(null);
+    for (const it of (raw.item || [])) itemMap[Number(it.id)] = it;
+
+    const chapterMap = Object.create(null);
+    for (const ch of (raw.chapter || [])) chapterMap[Number(ch.id)] = ch;
+
+    const globalVarMap = Object.create(null);
+    for (const gv of (raw.global_var || [])) {
+        if (gv && gv.k) globalVarMap[String(gv.k)] = gv.v_string;
+    }
+
+    return { heroMap, heroQualityMap, equipMap, itemMap, chapterMap, globalVarMap };
+}
+
+function buildLineupCsv(sortedHeros) {
+    const ids = [];
+    for (const h of sortedHeros) {
+        const hid = Number(h.hero_id || h.id);
+        if (hid > 0) ids.push(hid);
+        if (ids.length >= 5) break;
+    }
+    return ids.join(",");
+}
+
+function createGameClient({ username, password, serverId = 0 } = {}) {
+    const sid = Number(serverId) || 0;
+    const rpcUrl = (sid >= 1 && sid <= 10)
+        ? `https://nro.legalistech.xyz:8443/__api/s/${sid}/rpc`
+        : DEFAULT_RPC_URL;
+
+    let currentToken = null;
+    let ridCounter = 1;
+    const sessionPrefix = Date.now().toString(36);
+
+    function nextRid() {
+        return `${sessionPrefix}-${ridCounter++}`;
+    }
+
+    async function signIn() {
+        const res = await fetch(AUTH_URL, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify([username, password])
+        });
+        if (!res.ok) throw new Error(`SignIn HTTP lỗi: ${res.status}`);
+
+        const data = await res.json();
+        if (!Array.isArray(data) || data.length < 2) {
+            throw new Error(`SignIn thất bại: ${JSON.stringify(data)}`);
+        }
+        return { userId: data[0], sessionKey: data[1] };
+    }
+
+    async function postRpc(funcName, params = [], maxRetries = 3) {
+        const backoffSchedule = [800, 1500, 2500, 3500];
+        for (let attempt = 0; attempt <= maxRetries; attempt++) {
+            const headers = { "Content-Type": "application/json" };
+            if (currentToken) headers["X-Token"] = currentToken;
+
+            const body = JSON.stringify({
+                func_name: funcName,
+                params,
+                rid: nextRid(),
+                v: CLIENT_V,
+                nrb: CLIENT_NRB
+            });
+
+            try {
+                const res = await fetch(rpcUrl, { method: "POST", headers, body });
+                const out = await res.json();
+
+                if (out && out.token) {
+                    currentToken = out.token;
+                }
+
+                const packets = Array.isArray(out.packets) ? out.packets : [];
+                const mainPkg = packets.find((p) => (p.func_name || p.cmd) === funcName);
+                const errPkg = packets.find((p) => p.error || p.err);
+
+                if (errPkg) {
+                    const errObj = errPkg.error || errPkg.err;
+                    const errMsg = (typeof errObj === "object" && errObj && errObj.msg)
+                        ? String(errObj.msg)
+                        : JSON.stringify(errObj);
+
+                    if (isRateLimitMessage(errMsg) && attempt < maxRetries) {
+                        const waitMs = backoffSchedule[Math.min(attempt, backoffSchedule.length - 1)];
+                        console.log(`[RATE-LIMIT] ${funcName}: ${errMsg} -> Nghỉ ${waitMs}ms...`);
+                        await sleep(waitMs);
+                        continue;
+                    }
+                    return { ok: false, error: errMsg, packets };
+                }
+
+                if (!res.ok || !mainPkg) {
+                    return { ok: false, error: `HTTP ${res.status} / thiếu packet ${funcName}`, packets };
+                }
+
+                return { ok: true, data: mainPkg.data, packets };
+            } catch (err) {
+                console.error(`[NET_ERR] ${funcName} lần ${attempt + 1}:`, err.message);
+                if (attempt === maxRetries) return { ok: false, error: err.message, packets: [] };
+                await sleep(1000);
+            }
+        }
+    }
+
+    async function login() {
+        console.log("1. Đang xác thực tài khoản (signin)...");
+        const { userId, sessionKey } = await signIn();
+        console.log(`   -> Thành công! UserID: ${userId}`);
+
+        console.log("2. Đang đăng nhập vào Server (Login)...");
+        const loginRes = await postRpc("Login", [userId, sessionKey, 0]);
+        if (!loginRes.ok || !currentToken) {
+            throw new Error(`Đăng nhập Server thất bại: ${loginRes.error || "không có token"}`);
+        }
+        console.log("   -> Đăng nhập thành công! Đã có X-Token.");
+        return { userId, sessionKey };
+    }
+
+    async function fetchPlayerState() {
+        const pRes = await postRpc("PlayerInfo", []);
+        if (!pRes.ok || !pRes.data || !pRes.data.player_attr) {
+            throw new Error(`Lỗi PlayerInfo: ${pRes.error || "không có dữ liệu"}`);
+        }
+        const attr = pRes.data.player_attr;
+        return {
+            sp: Number(attr.sp) || 0,
+            teamLv: Number(attr.team_lv) || 0,
+            gold: Number(attr.gold) || 0,
+            stone: Number(attr.stone) || 0
+        };
+    }
+
+    async function checkStaminaAndDecide(contextLabel) {
+        const player = await fetchPlayerState();
+        const shouldContinue = player.sp >= MIN_SP_TO_CONTINUE;
+        console.log(`[CHECK-SP] (${contextLabel}) Thể lực hiện tại: ${player.sp} SP | Team Lv.${player.teamLv}`);
+        if (shouldContinue) {
+            console.log(`[QUYẾT ĐỊNH] Còn ${player.sp} SP (>= ${MIN_SP_TO_CONTINUE} SP) -> TIẾP TỤC quét thuật tiếp theo.`);
+        } else {
+            console.log(`[QUYẾT ĐỊNH] Còn ${player.sp} SP (< ${MIN_SP_TO_CONTINUE} SP) -> DỪNG và kết thúc tác vụ.`);
+        }
+        return { shouldContinue, player };
+    }
+
+    async function fetchHerosAndBag() {
+        const [herosRes, bagRes] = await Promise.all([
+            postRpc("GetHeros", []),
+            postRpc("BagInfo", [])
+        ]);
+        if (!herosRes.ok || !herosRes.data || !herosRes.data.heros) {
+            throw new Error(`Lỗi GetHeros: ${herosRes.error || "không có dữ liệu"}`);
+        }
+        if (!bagRes.ok || !bagRes.data) {
+            throw new Error(`Lỗi BagInfo: ${bagRes.error || "không có dữ liệu"}`);
+        }
+
+        const ownedItems = Object.create(null);
+        for (const key in (bagRes.data.items || {})) {
+            const it = bagRes.data.items[key];
+            if (it && it.item_id) ownedItems[Number(it.item_id)] = Number(it.amount) || 0;
+        }
+
+        const ownedEquips = Object.create(null);
+        for (const key in (bagRes.data.equip || {})) {
+            const eq = bagRes.data.equip[key];
+            if (eq && eq.equip_id) ownedEquips[Number(eq.equip_id)] = Number(eq.amount) || 0;
+        }
+
+        const heros = Object.values(herosRes.data.heros)
+            .filter(Boolean)
+            .sort((a, b) => {
+                const lvDiff = (Number(b.lv) || 0) - (Number(a.lv) || 0);
+                if (lvDiff !== 0) return lvDiff;
+                const qDiff = (Number(b.quality) || 0) - (Number(a.quality) || 0);
+                if (qDiff !== 0) return qDiff;
+                return (Number(b.exp) || 0) - (Number(a.exp) || 0);
+            });
+
+        const lineupCsv = buildLineupCsv(heros);
+        return { heros, lineupCsv, ownedItems, ownedEquips };
+    }
+
+    return {
+        rpcUrl,
+        postRpc,
+        login,
+        fetchPlayerState,
+        checkStaminaAndDecide,
+        fetchHerosAndBag
+    };
+}
+
+module.exports = {
+    MIN_SP_TO_CONTINUE,
+    sleep,
+    randomDelayMs,
+    getVietnamTimeInfo,
+    loadGameConfigs,
+    createGameClient
+};

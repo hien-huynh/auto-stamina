@@ -1,0 +1,353 @@
+const { MIN_SP_TO_CONTINUE, sleep, randomDelayMs } = require("../core/gameClient");
+
+const SYNC_EVERY_FRAGMENTS = 5;
+
+function resolveStageDiff(stageId, chapterMap) {
+    const ch = chapterMap[Number(stageId)];
+    if (ch && ch.difficult) return Number(ch.difficult);
+    if (stageId >= 51000 && stageId < 52000) return 2;
+    if (stageId >= 52000 && stageId < 53000) return 3;
+    if (stageId >= 53000 && stageId < 54000) return 16;
+    return 1;
+}
+
+function getDiffOpenLevel(diff, globalVarMap) {
+    if (diff === 2) return Number(globalVarMap.DIFF_2_OPEN_LV) || 5;
+    if (diff === 3) return Number(globalVarMap.DIFF_3_OPEN_LV) || 10;
+    return 1;
+}
+
+function getStagesForCatalogFragment(frag, configs) {
+    const { chapterMap, itemMap } = configs;
+    const rawList = [];
+    if (frag && Array.isArray(frag.story_chapters) && frag.story_chapters.length > 0) {
+        rawList.push(...frag.story_chapters);
+    } else if (frag && Array.isArray(frag.drop_chapters) && frag.drop_chapters.length > 0) {
+        for (const cid of frag.drop_chapters) {
+            const diff = resolveStageDiff(Number(cid), chapterMap);
+            if (diff === 1 || diff === 2 || diff === 3 || diff === 16) rawList.push(cid);
+        }
+    } else if (frag && itemMap[frag.id] && itemMap[frag.id].drop_chapters && itemMap[frag.id].drop_chapters !== "0") {
+        for (const s of String(itemMap[frag.id].drop_chapters).split("/")) {
+            rawList.push(Number(s.trim()));
+        }
+    }
+    const seen = Object.create(null);
+    const out = [];
+    for (const id of rawList) {
+        const cid = Number(id);
+        if (cid > 0 && chapterMap[cid] && !seen[cid]) {
+            seen[cid] = true;
+            out.push(cid);
+        }
+    }
+    return out;
+}
+
+async function huntTargetAcrossStages({
+    client,
+    stages,
+    targetItemId,
+    needQty,
+    playerState,
+    lineupCsv,
+    configs,
+    ownedItems,
+    ownedEquips,
+    isEquipDirect,
+    onProgress
+}) {
+    if (!stages.length) {
+        return { ok: false, reasonCode: "NO_STAGES", reason: "Không có ải gợi ý rơi đồ", gained: 0 };
+    }
+
+    const { chapterMap, globalVarMap } = configs;
+    const exhausted = Object.create(null);
+    let stageIdx = 0;
+    let gained = 0;
+    let probes = 0;
+    const maxProbes = 400;
+    const pacer = {
+        wait: () => sleep(randomDelayMs(1000, 3000))
+    };
+
+    // Lọc trước các ải chưa đủ cấp
+    for (const stId of stages) {
+        const ch = chapterMap[stId];
+        const diff = resolveStageDiff(stId, chapterMap);
+        const reqLv = Math.max(Number(ch.lv_limit) || 1, getDiffOpenLevel(diff, globalVarMap));
+        if (playerState.teamLv < reqLv) {
+            exhausted[String(stId)] = true;
+            console.log(`[NEXT-STAGE] Ải ${stId} (${ch.name}) yêu cầu Team Lv.${reqLv} (hiện Lv.${playerState.teamLv}) -> Chưa đủ cấp, chuyển ải khác.`);
+        }
+    }
+
+    while (gained < needQty && probes < maxProbes) {
+        let pickedStage = 0;
+        for (let k = 0; k < stages.length; k++) {
+            const idx = (stageIdx + k) % stages.length;
+            if (!exhausted[String(stages[idx])]) {
+                pickedStage = stages[idx];
+                stageIdx = idx;
+                break;
+            }
+        }
+
+        if (!pickedStage) {
+            return {
+                ok: false,
+                reasonCode: "ALL_STAGES_UNAVAILABLE",
+                reason: "Tất cả ải gợi ý đều đã hết lượt hoặc chưa đủ cấp",
+                gained
+            };
+        }
+
+        const ch = chapterMap[pickedStage];
+        const diff = resolveStageDiff(pickedStage, chapterMap);
+        const spCost = Number(ch.cost_sp) || 6;
+
+        if (playerState.sp < spCost) {
+            let foundCheaper = false;
+            for (let k = 1; k < stages.length; k++) {
+                const altIdx = (stageIdx + k) % stages.length;
+                const altId = stages[altIdx];
+                if (!exhausted[String(altId)]) {
+                    const altCost = Number(chapterMap[altId].cost_sp) || 6;
+                    if (playerState.sp >= altCost) {
+                        stageIdx = altIdx;
+                        foundCheaper = true;
+                        break;
+                    }
+                }
+            }
+            if (!foundCheaper) {
+                return {
+                    ok: false,
+                    reasonCode: "NO_SP",
+                    reason: `Hết thể lực (SP=${playerState.sp}/${spCost})`,
+                    gained
+                };
+            }
+            continue;
+        }
+
+        const isNormal = (diff === 1 || diff === 2 || diff === 3 || diff === 16);
+        const beforeCmd = isNormal ? "BeforeFight" : "BeforeSpecialFight";
+
+        probes++;
+        const bRes = await client.postRpc(beforeCmd, [pickedStage, diff, lineupCsv, ""]);
+        if (!bRes.ok || !bRes.data || !bRes.data.sign) {
+            exhausted[String(pickedStage)] = true;
+            console.log(`[NEXT-STAGE] Ải ${pickedStage} (${ch.name}) hết lượt/bị khóa (${bRes.error || "lỗi"}) -> Chuyển sang ải khác.`);
+            stageIdx = (stageIdx + 1) % stages.length;
+            await pacer.wait();
+            continue;
+        }
+
+        const previewItems = Array.isArray(bRes.data.items) ? bRes.data.items : [];
+        let matchedQty = 0;
+        for (const it of previewItems) {
+            if (it && Number(it.item_id) === Number(targetItemId)) {
+                matchedQty += Number(it.amount) || 1;
+            }
+        }
+
+        if (matchedQty < 1) {
+            await pacer.wait();
+            continue;
+        }
+
+        const fightWaitMs = randomDelayMs(10000, 12000);
+        await sleep(fightWaitMs);
+
+        const aRes = await client.postRpc("AfterFight", [bRes.data.sign, true, 3]);
+        if (!aRes.ok) {
+            return {
+                ok: false,
+                reasonCode: "AFTER_FIGHT_ERR",
+                reason: `AfterFight lỗi tại ải ${pickedStage}: ${aRes.error}`,
+                gained
+            };
+        }
+
+        gained += matchedQty;
+        playerState.sp = Math.max(0, playerState.sp - spCost);
+        if (isEquipDirect) {
+            ownedEquips[targetItemId] = (ownedEquips[targetItemId] || 0) + matchedQty;
+        } else {
+            ownedItems[targetItemId] = (ownedItems[targetItemId] || 0) + matchedQty;
+        }
+
+        console.log(`[DROP-OK] Ải ${pickedStage} (${ch.name}): +${matchedQty} (ID=${targetItemId}) | Tiến độ: ${gained}/${needQty} | SP còn ~${playerState.sp}`);
+        if (typeof onProgress === "function") {
+            await onProgress({
+                gained,
+                matchedQty,
+                totalOwned: isEquipDirect ? ownedEquips[targetItemId] : ownedItems[targetItemId]
+            });
+        }
+        if (gained < needQty) await pacer.wait();
+    }
+
+    if (gained >= needQty) {
+        return { ok: true, reasonCode: "DONE", reason: "Đủ số lượng", gained };
+    }
+    return { ok: false, reasonCode: "MAX_PROBES", reason: `Đạt giới hạn ${maxProbes} lần dò`, gained };
+}
+
+async function runHuntTargetsAndDefaults({
+    client,
+    account,
+    configs,
+    sbCatalogMap,
+    supabase,
+    playerState,
+    lineupCsv,
+    ownedItems,
+    ownedEquips,
+    collectedMap
+}) {
+    const label = account.label || account.game_user || "Standalone";
+    let stopAll = false;
+    let spAfter = playerState.sp;
+
+    // 1. Săn các mục tiêu chính từ Website (cập nhật mỗi 5 mảnh)
+    if (supabase.hasConfig() && account.id) {
+        const targetList = await supabase.getHuntTargets(account.id);
+        console.log(`[SB-TARGETS] Tài khoản [${label}] có ${targetList.length} mục tiêu trên Website.`);
+
+        for (const t of targetList) {
+            const realOwned = ownedItems[Number(t.fragment_id)] || 0;
+            if (realOwned !== Number(t.current_qty)) {
+                await supabase.updateTargetQty(t.id, realOwned);
+                t.current_qty = realOwned;
+            }
+        }
+
+        const pendingTargets = targetList.filter((t) => (ownedItems[Number(t.fragment_id)] || 0) < Number(t.target_qty));
+        if (pendingTargets.length === 0) {
+            console.log(`[SB-TARGETS] Tất cả mục tiêu tùy chỉnh đã hoàn thành (hoặc chưa đặt mục tiêu) -> Chuyển sang mảnh mặc định.`);
+        } else {
+            for (const t of pendingTargets) {
+                if (stopAll) break;
+                const fragId = Number(t.fragment_id);
+                const goal = Number(t.target_qty);
+                const curOwned = ownedItems[fragId] || 0;
+                const missing = Math.max(0, goal - curOwned);
+                if (missing <= 0) continue;
+
+                const frag = sbCatalogMap[fragId] || configs.itemMap[fragId] || { id: fragId, name: `Mảnh_${fragId}` };
+                const fragName = frag.name || `Mảnh_${fragId}`;
+                const stages = getStagesForCatalogFragment(frag, configs);
+
+                console.log(`\n[TARGET-HUNT] Mục tiêu [${fragName}] (ID=${fragId}): Hiện có ${curOwned}/${goal} (thiếu ${missing}) | Số ải: ${stages.length}`);
+
+                let unsyncedGained = 0;
+                const hRes = await huntTargetAcrossStages({
+                    client,
+                    stages,
+                    targetItemId: fragId,
+                    needQty: missing,
+                    playerState,
+                    lineupCsv,
+                    configs,
+                    ownedItems,
+                    ownedEquips,
+                    isEquipDirect: false,
+                    onProgress: async ({ matchedQty, totalOwned }) => {
+                        unsyncedGained += matchedQty;
+                        if (!collectedMap[fragId]) {
+                            collectedMap[fragId] = { fragment_id: fragId, name: fragName, gained: 0 };
+                        }
+                        collectedMap[fragId].gained += matchedQty;
+
+                        if (unsyncedGained >= SYNC_EVERY_FRAGMENTS) {
+                            await supabase.updateTargetQty(t.id, totalOwned);
+                            unsyncedGained = 0;
+                            console.log(`[SB-SYNC] Đã cập nhật tiến độ lên Website: [${fragName}] = ${totalOwned}/${goal}`);
+                        }
+                    }
+                });
+
+                const finalOwned = ownedItems[fragId] || 0;
+                if (unsyncedGained > 0 || finalOwned !== curOwned) {
+                    await supabase.updateTargetQty(t.id, finalOwned);
+                    console.log(`[SB-SYNC] Lưu tổng kết [${fragName}] = ${finalOwned}/${goal}`);
+                }
+
+                if (!hRes.ok) {
+                    console.log(`[TARGET-STOP] Dừng mục tiêu [${fragName}]: ${hRes.reason}`);
+                }
+
+                const check = await client.checkStaminaAndDecide(`Sau mục tiêu [${fragName}]`);
+                playerState = check.player;
+                spAfter = playerState.sp;
+                if (!check.shouldContinue) {
+                    stopAll = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    // 2. Nếu còn SP -> săn danh sách Mảnh mặc định từ trên xuống dưới
+    if (!stopAll && playerState.sp >= MIN_SP_TO_CONTINUE && supabase.hasConfig() && account.id) {
+        const defaultList = await supabase.getDefaultFragments(account.id);
+        if (defaultList.length === 0) {
+            console.log(`[DEFAULT-FRAG] Tài khoản [${label}] chưa cấu hình Mảnh mặc định -> Kết thúc phiên.`);
+        } else {
+            console.log(`[DEFAULT-FRAG] Còn ${playerState.sp} SP -> Chuyển sang quét ${defaultList.length} mảnh mặc định từ trên xuống dưới...`);
+
+            for (let idx = 0; idx < defaultList.length; idx++) {
+                if (stopAll || playerState.sp < MIN_SP_TO_CONTINUE) break;
+
+                const def = defaultList[idx];
+                const fragId = Number(def.fragment_id);
+                const frag = sbCatalogMap[fragId] || configs.itemMap[fragId] || { id: fragId, name: `Mảnh_${fragId}` };
+                const fragName = frag.name || `Mảnh_${fragId}`;
+                const stages = getStagesForCatalogFragment(frag, configs);
+                const beforeOwned = ownedItems[fragId] || 0;
+
+                console.log(`\n[DEFAULT-HUNT] (#${idx + 1}/${defaultList.length}) Mảnh mặc định [${fragName}] (ID=${fragId}) | Hiện có: ${beforeOwned} | Số ải: ${stages.length}`);
+
+                const hRes = await huntTargetAcrossStages({
+                    client,
+                    stages,
+                    targetItemId: fragId,
+                    needQty: 9999,
+                    playerState,
+                    lineupCsv,
+                    configs,
+                    ownedItems,
+                    ownedEquips,
+                    isEquipDirect: false,
+                    onProgress: async ({ matchedQty }) => {
+                        if (!collectedMap[fragId]) {
+                            collectedMap[fragId] = { fragment_id: fragId, name: fragName, gained: 0 };
+                        }
+                        collectedMap[fragId].gained += matchedQty;
+                    }
+                });
+
+                if (!hRes.ok) {
+                    console.log(`[DEFAULT-STOP] Dừng mảnh mặc định [${fragName}]: ${hRes.reason}`);
+                }
+
+                const check = await client.checkStaminaAndDecide(`Sau mảnh mặc định [${fragName}]`);
+                playerState = check.player;
+                spAfter = playerState.sp;
+                if (!check.shouldContinue) {
+                    stopAll = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    return { playerState, spAfter };
+}
+
+module.exports = {
+    huntTargetAcrossStages,
+    runHuntTargetsAndDefaults
+};
