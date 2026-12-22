@@ -63,9 +63,12 @@ async function huntTargetAcrossStages({
 
     const { chapterMap, globalVarMap } = configs;
     const exhausted = Object.create(null);
+    const lockedByLevel = Object.create(null);
+    const resetFailed = Object.create(null);
     let stageIdx = 0;
     let gained = 0;
     let probes = 0;
+    let refreshCount = 0;
     const maxProbes = 400;
     const pacer = {
         wait: () => sleep(randomDelayMs(1000, 3000))
@@ -78,8 +81,36 @@ async function huntTargetAcrossStages({
         const reqLv = Math.max(Number(ch.lv_limit) || 1, getDiffOpenLevel(diff, globalVarMap));
         if (playerState.teamLv < reqLv) {
             exhausted[String(stId)] = true;
+            lockedByLevel[String(stId)] = true;
             console.log(`[NEXT-STAGE] Ải ${stId} (${ch.name}) yêu cầu Team Lv.${reqLv} (hiện Lv.${playerState.teamLv}) -> Chưa đủ cấp, chuyển ải khác.`);
         }
+    }
+
+    async function tryResetExhaustedStage() {
+        // Ưu tiên chọn ải Thường (diff === 1) trước vì có nhiều lượt đánh hơn, sau đó mới tới Tinh Anh (2), Anh Hùng (3)...
+        const candidates = stages
+            .filter((stId) => !lockedByLevel[String(stId)] && !resetFailed[String(stId)])
+            .map((stId, idx) => ({ stId, diff: resolveStageDiff(stId, chapterMap), idx }))
+            .sort((a, b) => {
+                const pa = a.diff === 1 ? 0 : a.diff;
+                const pb = b.diff === 1 ? 0 : b.diff;
+                if (pa !== pb) return pa - pb;
+                return a.idx - b.idx;
+            });
+
+        for (const cand of candidates) {
+            const rRes = await client.postRpc("ResetChapter", [cand.stId, cand.diff]);
+            if (rRes.ok) {
+                refreshCount++;
+                exhausted[String(cand.stId)] = false;
+                const diffLabel = cand.diff === 1 ? "Thường" : cand.diff === 2 ? "Tinh Anh" : cand.diff === 3 ? "Anh Hùng" : `Diff ${cand.diff}`;
+                console.log(`[AUTO-REFRESH] Đã làm mới ải ${cand.stId} (${chapterMap[cand.stId].name} - ${diffLabel}) bằng Kim Cương (lần #${refreshCount}) -> Tiếp tục quét!`);
+                return cand.stId;
+            }
+            resetFailed[String(cand.stId)] = true;
+            console.log(`[AUTO-REFRESH] Không thể làm mới ải ${cand.stId}: ${rRes.error || "lỗi"}`);
+        }
+        return 0;
     }
 
     while (gained < needQty && probes < maxProbes) {
@@ -94,12 +125,19 @@ async function huntTargetAcrossStages({
         }
 
         if (!pickedStage) {
-            return {
-                ok: false,
-                reasonCode: "ALL_STAGES_UNAVAILABLE",
-                reason: "Tất cả ải gợi ý đều đã hết lượt hoặc chưa đủ cấp",
-                gained
-            };
+            const resetId = await tryResetExhaustedStage();
+            if (resetId) {
+                pickedStage = resetId;
+                stageIdx = stages.indexOf(resetId);
+                await sleep(300);
+            } else {
+                return {
+                    ok: false,
+                    reasonCode: "ALL_STAGES_UNAVAILABLE",
+                    reason: "Tất cả ải gợi ý đều đã hết lượt / không thể làm mới thêm hoặc chưa đủ cấp",
+                    gained
+                };
+            }
         }
 
         const ch = chapterMap[pickedStage];
