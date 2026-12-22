@@ -1,9 +1,11 @@
 const AUTH_URL = "https://nro.legalistech.xyz:8443/__api/api/gate01/auth?api=signin";
 const DEFAULT_RPC_URL = process.env.GAME_SERVER_URL || "https://nro.legalistech.xyz:8443/__api/s/2/rpc";
-const CONFIG_URL = "https://nro.legalistech.xyz:8443/res_vn/ConfigData.json";
+const BASE_GAME_URL = "https://nro.legalistech.xyz:8443";
+const CONFIG_URL = `${BASE_GAME_URL}/res_vn/ConfigData.json`;
+const FILES_JS_URL = `${BASE_GAME_URL}/src/Files.js`;
 
 const CLIENT_V = "web:apk";
-const CLIENT_NRB = "c65b61bf8f64";
+const DEFAULT_CLIENT_NRB = "fa5808464065";
 const MIN_SP_TO_CONTINUE = 6;
 
 function sleep(ms) {
@@ -29,10 +31,36 @@ function getVietnamTimeInfo() {
 }
 
 async function loadGameConfigs() {
-    const res = await fetch(CONFIG_URL);
-    if (!res.ok) throw new Error(`Không tải được ConfigData.json: HTTP ${res.status}`);
-    const rawText = await res.text();
+    const [cfgRes, filesRes] = await Promise.all([
+        fetch(CONFIG_URL),
+        fetch(FILES_JS_URL).catch(() => null)
+    ]);
+    if (!cfgRes.ok) throw new Error(`Không tải được ConfigData.json: HTTP ${cfgRes.status}`);
+    const rawText = await cfgRes.text();
     const raw = JSON.parse(rawText);
+
+    let gameBundleUrl = `${BASE_GAME_URL}/bundle/game.ef152b9d.js`;
+    let nrpatchBundleUrl = `${BASE_GAME_URL}/bundle/nrpatch.b5b5b3d8.js`;
+    let clientNrb = DEFAULT_CLIENT_NRB;
+    let nrpatchText = "";
+
+    if (filesRes && filesRes.ok) {
+        const filesTxt = await filesRes.text();
+        const gMatch = filesTxt.match(/bundle\/game\.[^"']+\.js/);
+        const pMatch = filesTxt.match(/bundle\/nrpatch\.[^"']+\.js/);
+        if (gMatch) gameBundleUrl = `${BASE_GAME_URL}/${gMatch[0]}`;
+        if (pMatch) nrpatchBundleUrl = `${BASE_GAME_URL}/${pMatch[0]}`;
+    }
+
+    try {
+        const pRes = await fetch(nrpatchBundleUrl);
+        if (pRes.ok) {
+            nrpatchText = await pRes.text();
+            const nrbMatch = nrpatchText.match(/NR_BATTLE_STAMP\s*=\s*["']([a-f0-9]+)["']/i);
+            if (nrbMatch) clientNrb = nrbMatch[1];
+        }
+    } catch (_e) {}
+    console.log(`[VERSION] NR_BATTLE_STAMP (nrb) = ${clientNrb}`);
 
     const heroMap = Object.create(null);
     for (const h of (raw.hero || [])) heroMap[Number(h.id)] = h;
@@ -56,7 +84,19 @@ async function loadGameConfigs() {
         if (gv && gv.k) globalVarMap[String(gv.k)] = gv.v_string;
     }
 
-    return { heroMap, heroQualityMap, equipMap, itemMap, chapterMap, globalVarMap, rawText };
+    return {
+        heroMap,
+        heroQualityMap,
+        equipMap,
+        itemMap,
+        chapterMap,
+        globalVarMap,
+        rawText,
+        clientNrb,
+        gameBundleUrl,
+        nrpatchBundleUrl,
+        nrpatchText
+    };
 }
 
 function buildLineupCsv(sortedHeros) {
@@ -69,11 +109,12 @@ function buildLineupCsv(sortedHeros) {
     return ids.join(",");
 }
 
-function createGameClient({ username, password, serverId = 0 } = {}) {
+function createGameClient({ username, password, serverId = 0, nrb = DEFAULT_CLIENT_NRB } = {}) {
     const sid = Number(serverId) || 0;
     const rpcUrl = (sid >= 1 && sid <= 10)
         ? `https://nro.legalistech.xyz:8443/__api/s/${sid}/rpc`
         : DEFAULT_RPC_URL;
+    const clientNrb = nrb || DEFAULT_CLIENT_NRB;
 
     let currentToken = null;
     let ridCounter = 1;
@@ -109,7 +150,7 @@ function createGameClient({ username, password, serverId = 0 } = {}) {
                 params,
                 rid: nextRid(),
                 v: CLIENT_V,
-                nrb: CLIENT_NRB
+                nrb: clientNrb
             });
 
             try {
