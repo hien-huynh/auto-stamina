@@ -1,7 +1,11 @@
 const AUTH_URL = "https://nro.legalistech.xyz:8443/__api/api/gate01/auth?api=signin";
-const RPC_URL = "https://nro.legalistech.xyz:8443/__api/s/2/rpc";
-const USERNAME = process.env.GAME_USER;
-const PASSWORD = process.env.GAME_PASS;
+let currentRpcUrl = "https://nro.legalistech.xyz:8443/__api/s/2/rpc";
+let activeUsername = process.env.GAME_USER;
+let activePassword = process.env.GAME_PASS;
+
+const SUPABASE_URL = (process.env.SUPABASE_URL || "").replace(/\/+$/, "");
+const SUPABASE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_KEY || "";
+const SYNC_EVERY_FRAGMENTS = 5;
 
 const CLIENT_V = "web:apk";
 const CLIENT_NRB = "c65b61bf8f64";
@@ -58,11 +62,11 @@ function nextRid() {
 }
 
 // Bước 1: Xác thực tài khoản lấy [userId, sessionKey]
-async function signIn() {
+async function signIn(username = activeUsername, password = activePassword) {
     const res = await fetch(AUTH_URL, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify([USERNAME, PASSWORD])
+        body: JSON.stringify([username, password])
     });
 
     if (!res.ok) {
@@ -93,7 +97,7 @@ async function postRpc(funcName, params = [], maxRetries = 3) {
         });
 
         try {
-            const res = await fetch(RPC_URL, { method: "POST", headers, body });
+            const res = await fetch(currentRpcUrl, { method: "POST", headers, body });
             const out = await res.json();
 
             if (out && out.token) {
@@ -240,7 +244,8 @@ async function huntTargetAcrossStages({
     configs,
     ownedItems,
     ownedEquips,
-    isEquipDirect
+    isEquipDirect,
+    onProgress
 }) {
     if (!stages.length) {
         return { ok: false, reasonCode: "NO_STAGES", reason: "Không có ải gợi ý rơi đồ", gained: 0 };
@@ -252,7 +257,9 @@ async function huntTargetAcrossStages({
     let gained = 0;
     let probes = 0;
     const maxProbes = 400;
-    const pacer = createAdaptiveDelay(300, 280, 650, 40);
+    const pacer = {
+        wait: () => sleep(randomDelayMs(1000, 3000))
+    };
 
     // Lọc trước các ải chưa đủ cấp
     for (const stId of stages) {
@@ -341,7 +348,7 @@ async function huntTargetAcrossStages({
             continue;
         }
 
-        const fightWaitMs = randomDelayMs(7000, 10000);
+        const fightWaitMs = randomDelayMs(10000, 12000);
         await sleep(fightWaitMs);
 
         const aRes = await postRpc("AfterFight", [bRes.data.sign, true, 3]);
@@ -363,6 +370,13 @@ async function huntTargetAcrossStages({
         }
 
         console.log(`[DROP-OK] Ải ${pickedStage} (${ch.name}): +${matchedQty} (ID=${targetItemId}) | Tiến độ: ${gained}/${needQty} | SP còn ~${playerState.sp}`);
+        if (typeof onProgress === "function") {
+            await onProgress({
+                gained,
+                matchedQty,
+                totalOwned: isEquipDirect ? ownedEquips[targetItemId] : ownedItems[targetItemId]
+            });
+        }
         if (gained < needQty) await pacer.wait();
     }
 
@@ -515,245 +529,527 @@ async function runAutoOccupyBoneTreasureIf1AM(sortedHeros, heroMap) {
     }
 }
 
-async function main() {
-    console.log("1. Đang xác thực tài khoản (signin)...");
-    const { userId, sessionKey } = await signIn();
-    console.log(`   -> Thành công! UserID: ${userId}`);
+// ==========================================
+// SUPABASE REST HELPERS (KHÔNG CẦN CÀI THƯ VIỆN NGOÀI)
+// ==========================================
+function hasSupabaseConfig() {
+    return Boolean(SUPABASE_URL && SUPABASE_KEY);
+}
 
-    console.log("2. Đang đăng nhập vào Server (Login)...");
-    const loginRes = await postRpc("Login", [userId, sessionKey, 0]);
-    if (!loginRes.ok || !currentToken) {
-        console.error("Đăng nhập Server thất bại!", loginRes.error);
-        process.exit(1);
+async function sbRequest(path, { method = "GET", body = null, prefer = "" } = {}) {
+    const headers = {
+        apikey: SUPABASE_KEY,
+        Authorization: `Bearer ${SUPABASE_KEY}`,
+        "Content-Type": "application/json"
+    };
+    if (prefer) headers.Prefer = prefer;
+
+    const res = await fetch(`${SUPABASE_URL}/rest/v1/${path}`, {
+        method,
+        headers,
+        body: body !== null ? JSON.stringify(body) : undefined
+    });
+
+    const text = await res.text();
+    let json = null;
+    try { json = text ? JSON.parse(text) : null; } catch (_e) { json = null; }
+
+    if (!res.ok) {
+        const msg = (json && (json.message || json.error || json.hint)) || text || `HTTP ${res.status}`;
+        throw new Error(`Supabase ${method} ${path} lỗi: ${msg}`);
     }
-    console.log("   -> Đăng nhập thành công! Đã có X-Token.");
+    return json;
+}
 
-    // ==========================================
-    // AUTO QUÉT MẢNH THUẬT THEO NINJA LEVEL CAO NHẤT
-    // ==========================================
-    console.log("3. Đang tải ConfigData.json và đồng bộ dữ liệu nhân vật...");
-    const configs = await loadGameConfigs();
-    let playerState = await fetchPlayerState();
-
-    const [herosRes, bagRes] = await Promise.all([
-        postRpc("GetHeros", []),
-        postRpc("BagInfo", [])
-    ]);
-
-    if (!herosRes.ok || !herosRes.data || !herosRes.data.heros) {
-        throw new Error(`Lỗi GetHeros: ${herosRes.error || "không có dữ liệu"}`);
-    }
-    if (!bagRes.ok || !bagRes.data) {
-        throw new Error(`Lỗi BagInfo: ${bagRes.error || "không có dữ liệu"}`);
-    }
-
-    const ownedItems = Object.create(null);
-    for (const key in (bagRes.data.items || {})) {
-        const it = bagRes.data.items[key];
-        if (it && it.item_id) ownedItems[Number(it.item_id)] = Number(it.amount) || 0;
-    }
-
-    const ownedEquips = Object.create(null);
-    for (const key in (bagRes.data.equip || {})) {
-        const eq = bagRes.data.equip[key];
-        if (eq && eq.equip_id) ownedEquips[Number(eq.equip_id)] = Number(eq.amount) || 0;
-    }
-
-    const heros = Object.values(herosRes.data.heros)
-        .filter(Boolean)
-        .sort((a, b) => {
-            const lvDiff = (Number(b.lv) || 0) - (Number(a.lv) || 0);
-            if (lvDiff !== 0) return lvDiff;
-            const qDiff = (Number(b.quality) || 0) - (Number(a.quality) || 0);
-            if (qDiff !== 0) return qDiff;
-            return (Number(b.exp) || 0) - (Number(a.exp) || 0);
+async function sbUpdateTargetQty(targetId, currentQty) {
+    if (!hasSupabaseConfig() || !targetId) return;
+    try {
+        await sbRequest(`hunt_targets?id=eq.${encodeURIComponent(targetId)}`, {
+            method: "PATCH",
+            body: {
+                current_qty: Math.max(0, Number(currentQty) || 0),
+                updated_at: new Date().toISOString()
+            }
         });
-
-    const lineupCsv = buildLineupCsv(heros);
-    console.log(`   -> Team Lv.${playerState.teamLv} | SP: ${playerState.sp} | Số Ninja: ${heros.length} | Đội hình quét: [${lineupCsv}]`);
-
-    await runAutoOccupyBoneTreasureIf1AM(heros, configs.heroMap);
-
-    const { defMap: arenaDefMap, defOrder: arenaDefOrder } = await fetchArenaDefenseHeroIds();
-    const herosForEquip = [
-        ...heros.filter(h => arenaDefMap[Number(h.hero_id)]),
-        ...heros.filter(h => !arenaDefMap[Number(h.hero_id)])
-    ];
-    if (arenaDefOrder.length > 0) {
-        const defNames = arenaDefOrder.map(id => (configs.heroMap[id] && configs.heroMap[id].name) || `Hero_${id}`);
-        console.log(`[ARENA-DEF] Ưu tiên học thuật cho ${arenaDefOrder.length} ninja thủ Đấu Trường trước: [${defNames.join(", ")}], sau đó theo Lv giảm dần.`);
+    } catch (err) {
+        console.log(`[SB-WARN] Không thể cập nhật tiến độ mục tiêu ${targetId}: ${err.message}`);
     }
+}
 
-    if (playerState.sp < MIN_SP_TO_CONTINUE) {
-        console.log(`[DỪNG] Thể lực ban đầu quá thấp (${playerState.sp} < ${MIN_SP_TO_CONTINUE} SP). Kết thúc tác vụ.`);
-        return;
+async function sbInsertRunLog(payload) {
+    if (!hasSupabaseConfig()) return;
+    try {
+        await sbRequest("run_logs", { method: "POST", body: payload });
+    } catch (err) {
+        console.log(`[SB-WARN] Không thể ghi run_logs: ${err.message}`);
     }
+}
 
-    let stopAll = false;
+function getStagesForCatalogFragment(frag, configs) {
+    const { chapterMap, itemMap } = configs;
+    const rawList = [];
+    if (frag && Array.isArray(frag.story_chapters) && frag.story_chapters.length > 0) {
+        rawList.push(...frag.story_chapters);
+    } else if (frag && Array.isArray(frag.drop_chapters) && frag.drop_chapters.length > 0) {
+        for (const cid of frag.drop_chapters) {
+            const diff = resolveStageDiff(Number(cid), chapterMap);
+            if (diff === 1 || diff === 2 || diff === 3 || diff === 16) rawList.push(cid);
+        }
+    } else if (frag && itemMap[frag.id] && itemMap[frag.id].drop_chapters && itemMap[frag.id].drop_chapters !== "0") {
+        for (const s of String(itemMap[frag.id].drop_chapters).split("/")) {
+            rawList.push(Number(s.trim()));
+        }
+    }
+    const seen = Object.create(null);
+    const out = [];
+    for (const id of rawList) {
+        const cid = Number(id);
+        if (cid > 0 && chapterMap[cid] && !seen[cid]) {
+            seen[cid] = true;
+            out.push(cid);
+        }
+    }
+    return out;
+}
 
-    for (const hero of herosForEquip) {
-        if (stopAll) break;
+async function runAccountSession(account, configs, sbCatalogMap) {
+    const label = account.label || account.game_user || "Standalone";
+    const serverId = Number(account.server_id) || 0;
+    const startedAt = new Date().toISOString();
 
-        const heroId = Number(hero.hero_id);
-        const heroLv = Number(hero.lv) || 0;
-        const heroQuality = Number(hero.quality) || 1;
-        const heroName = (configs.heroMap[heroId] && configs.heroMap[heroId].name) || `Hero_${heroId}`;
+    activeUsername = account.game_user;
+    activePassword = account.game_pass;
+    if (serverId >= 1 && serverId <= 10) {
+        currentRpcUrl = `https://nro.legalistech.xyz:8443/__api/s/${serverId}/rpc`;
+    }
+    currentToken = null;
+    rateLimitHits = 0;
 
-        if (heroQuality >= QUALITY_MAX_QUALITY) {
-            console.log(`[SKIP-HERO] [${heroName}] (Lv.${heroLv}) đã đạt bậc tối đa (${heroQuality}) -> Next sang ninja khác.`);
-            continue;
+    console.log(`\n==================================================`);
+    console.log(`[ACCOUNT] ${label} (${activeUsername}) | Server: ${serverId || "default"}`);
+    console.log(`==================================================`);
+
+    let spBefore = null;
+    let spAfter = null;
+    const collectedMap = Object.create(null);
+
+    try {
+        console.log("1. Đang xác thực tài khoản (signin)...");
+        const { userId, sessionKey } = await signIn(activeUsername, activePassword);
+        console.log(`   -> Thành công! UserID: ${userId}`);
+
+        console.log("2. Đang đăng nhập vào Server (Login)...");
+        const loginRes = await postRpc("Login", [userId, sessionKey, 0]);
+        if (!loginRes.ok || !currentToken) {
+            throw new Error(`Đăng nhập Server thất bại: ${loginRes.error || "không có token"}`);
+        }
+        console.log("   -> Đăng nhập thành công! Đã có X-Token.");
+
+        console.log("3. Đang đồng bộ dữ liệu nhân vật & túi đồ...");
+        let playerState = await fetchPlayerState();
+        spBefore = playerState.sp;
+        spAfter = playerState.sp;
+
+        const [herosRes, bagRes] = await Promise.all([
+            postRpc("GetHeros", []),
+            postRpc("BagInfo", [])
+        ]);
+
+        if (!herosRes.ok || !herosRes.data || !herosRes.data.heros) {
+            throw new Error(`Lỗi GetHeros: ${herosRes.error || "không có dữ liệu"}`);
+        }
+        if (!bagRes.ok || !bagRes.data) {
+            throw new Error(`Lỗi BagInfo: ${bagRes.error || "không có dữ liệu"}`);
         }
 
-        const qCfg = configs.heroQualityMap[`${heroId}_${heroQuality}`];
-        if (!qCfg) {
-            console.log(`[SKIP-HERO] Không thấy cấu hình bậc ${heroQuality} cho [${heroName}] -> Next sang ninja khác.`);
-            continue;
+        const ownedItems = Object.create(null);
+        for (const key in (bagRes.data.items || {})) {
+            const it = bagRes.data.items[key];
+            if (it && it.item_id) ownedItems[Number(it.item_id)] = Number(it.amount) || 0;
         }
 
-        const missingSlots = [];
-        for (let slotIdx = 1; slotIdx <= 6; slotIdx++) {
-            if (Number(hero[`equip_${slotIdx}`]) === 0) {
-                missingSlots.push({ slotIdx, eqId: Number(qCfg[`equip_${slotIdx}`]) });
+        const ownedEquips = Object.create(null);
+        for (const key in (bagRes.data.equip || {})) {
+            const eq = bagRes.data.equip[key];
+            if (eq && eq.equip_id) ownedEquips[Number(eq.equip_id)] = Number(eq.amount) || 0;
+        }
+
+        const heros = Object.values(herosRes.data.heros)
+            .filter(Boolean)
+            .sort((a, b) => {
+                const lvDiff = (Number(b.lv) || 0) - (Number(a.lv) || 0);
+                if (lvDiff !== 0) return lvDiff;
+                const qDiff = (Number(b.quality) || 0) - (Number(a.quality) || 0);
+                if (qDiff !== 0) return qDiff;
+                return (Number(b.exp) || 0) - (Number(a.exp) || 0);
+            });
+
+        const lineupCsv = buildLineupCsv(heros);
+        console.log(`   -> Team Lv.${playerState.teamLv} | SP: ${playerState.sp} | Số Ninja: ${heros.length} | Đội hình quét: [${lineupCsv}]`);
+
+        await runAutoOccupyBoneTreasureIf1AM(heros, configs.heroMap);
+
+        if (playerState.sp < MIN_SP_TO_CONTINUE) {
+            console.log(`[DỪNG] Thể lực ban đầu quá thấp (${playerState.sp} < ${MIN_SP_TO_CONTINUE} SP). Kết thúc phiên của [${label}].`);
+            await sbInsertRunLog({
+                account_id: account.id || null,
+                account_label: label,
+                server_id: serverId || null,
+                started_at: startedAt,
+                finished_at: new Date().toISOString(),
+                sp_before: spBefore,
+                sp_after: spBefore,
+                collected: [],
+                status: "success",
+                summary: `Bỏ qua quét vì SP thấp (${spBefore} < ${MIN_SP_TO_CONTINUE})`
+            });
+            return;
+        }
+
+        let stopAll = false;
+
+        // ==========================================
+        // BƯỚC 4A: ƯU TIÊN SĂN MỤC TIÊU TỪ SUPABASE (CẬP NHẬT MỖI 5 MẢNH)
+        // ==========================================
+        if (hasSupabaseConfig() && account.id) {
+            const targets = await sbRequest(`hunt_targets?account_id=eq.${encodeURIComponent(account.id)}&select=*&order=fragment_id.asc`);
+            const targetList = Array.isArray(targets) ? targets : [];
+            console.log(`[SB-TARGETS] Tài khoản [${label}] có ${targetList.length} mục tiêu trên Website.`);
+
+            // Đồng bộ số lượng thực tế trong túi đồ lên DB trước khi săn
+            for (const t of targetList) {
+                const realOwned = ownedItems[Number(t.fragment_id)] || 0;
+                if (realOwned !== Number(t.current_qty)) {
+                    await sbUpdateTargetQty(t.id, realOwned);
+                    t.current_qty = realOwned;
+                }
             }
-        }
 
-        if (missingSlots.length === 0) {
-            console.log(`[DONE-HERO] [${heroName}] (Lv.${heroLv}, Bậc ${heroQuality}) đã đủ 6 thuật -> Next sang ninja khác.`);
-            continue;
-        }
+            const pendingTargets = targetList.filter((t) => (ownedItems[Number(t.fragment_id)] || 0) < Number(t.target_qty));
+            if (pendingTargets.length === 0) {
+                console.log(`[SB-TARGETS] Tất cả mục tiêu tùy chỉnh đã hoàn thành (hoặc chưa đặt mục tiêu) -> Chuyển sang logic nâng mảnh cho tướng.`);
+            } else {
+                for (const t of pendingTargets) {
+                    if (stopAll) break;
+                    const fragId = Number(t.fragment_id);
+                    const goal = Number(t.target_qty);
+                    const curOwned = ownedItems[fragId] || 0;
+                    const missing = Math.max(0, goal - curOwned);
+                    if (missing <= 0) continue;
 
-        console.log(`\n>>> Đang xử lý Ninja: [${heroName}] | Lv.${heroLv} | Bậc ${heroQuality} | Thiếu ${missingSlots.length} thuật`);
+                    const frag = sbCatalogMap[fragId] || configs.itemMap[fragId] || { id: fragId, name: `Mảnh_${fragId}` };
+                    const fragName = frag.name || `Mảnh_${fragId}`;
+                    const stages = getStagesForCatalogFragment(frag, configs);
 
-        for (const { slotIdx, eqId } of missingSlots) {
-            if (stopAll) break;
+                    console.log(`\n[TARGET-HUNT] Mục tiêu [${fragName}] (ID=${fragId}): Hiện có ${curOwned}/${goal} (thiếu ${missing}) | Số ải: ${stages.length}`);
 
-            const eqCfg = configs.equipMap[eqId];
-            if (!eqCfg) {
-                console.log(`[SKIP-THUAT] Không có cấu hình thuật ID=${eqId} -> Next sang thuật khác.`);
-                continue;
-            }
-
-            const eqName = eqCfg.name || `Equip_${eqId}`;
-            const reqHeroLv = Number(eqCfg.level) || 0;
-
-            // Khi chưa đủ lv học thuật -> next sang thuật khác
-            if (heroLv < reqHeroLv) {
-                console.log(`[SKIP-THUAT] [${heroName}] (Lv.${heroLv}) chưa đủ Lv.${reqHeroLv} để học [${eqName}] -> Next sang thuật khác.`);
-                continue;
-            }
-
-            // Nếu trong túi chưa có sẵn thuật -> ghép hoặc đi quét ải tìm mảnh
-            if ((ownedEquips[eqId] || 0) <= 0) {
-                const forgeId = Number(eqCfg.forge_id) || 0;
-                const forgeAmt = Number(eqCfg.forge_amount) || 1;
-
-                if (forgeId > 0) {
-                    const haveFrag = ownedItems[forgeId] || 0;
-                    const missingFrag = Math.max(0, forgeAmt - haveFrag);
-
-                    if (missingFrag > 0) {
-                        const stages = getSuggestedStages(eqCfg, configs.itemMap, configs.chapterMap);
-                        console.log(`[HUNT-FRAG] [${heroName}] ô #${slotIdx} thiếu [${eqName}] (cần ${missingFrag} mảnh ID=${forgeId}) | Ải: [${stages.join(", ")}]`);
-
-                        const hRes = await huntTargetAcrossStages({
-                            stages,
-                            targetItemId: forgeId,
-                            needQty: missingFrag,
-                            playerState,
-                            lineupCsv,
-                            configs,
-                            ownedItems,
-                            ownedEquips,
-                            isEquipDirect: false
-                        });
-
-                        if (!hRes.ok) {
-                            console.log(`[HUNT-STOP] Dừng săn mảnh [${eqName}]: ${hRes.reason}`);
-                        }
-
-                        // Sau khi quét xong hoặc bị dừng giữa chừng -> kiểm tra lại thể lực hiện tại và quyết định tiếp tục hay dừng
-                        const check = await checkStaminaAndDecide(`Sau săn mảnh [${eqName}]`);
-                        playerState = check.player;
-                        if (!check.shouldContinue) {
-                            stopAll = true;
-                        }
-                    }
-
-                    if ((ownedItems[forgeId] || 0) >= forgeAmt) {
-                        const compRes = await postRpc("UseItem", [forgeId, 0, 0]);
-                        if (!compRes.ok) {
-                            console.log(`[LỖI-GHÉP] Ghép [${eqName}] thất bại: ${compRes.error} -> Next sang thuật khác.`);
-                            if (stopAll) break;
-                            continue;
-                        }
-                        ownedItems[forgeId] -= forgeAmt;
-                        ownedEquips[eqId] = (ownedEquips[eqId] || 0) + 1;
-                        console.log(`[COMPOSE-OK] Đã ghép xong thuật [${eqName}]!`);
-                    } else {
-                        if (stopAll) break;
-                        continue; // Chưa đủ mảnh -> next sang thuật khác
-                    }
-                } else {
-                    const stages = getSuggestedStages(eqCfg, configs.itemMap, configs.chapterMap);
-                    console.log(`[HUNT-EQUIP] [${heroName}] ô #${slotIdx} thiếu [${eqName}] (rơi trực tiếp) | Ải: [${stages.join(", ")}]`);
-
+                    let unsyncedGained = 0;
                     const hRes = await huntTargetAcrossStages({
                         stages,
-                        targetItemId: eqId,
-                        needQty: 1,
+                        targetItemId: fragId,
+                        needQty: missing,
                         playerState,
                         lineupCsv,
                         configs,
                         ownedItems,
                         ownedEquips,
-                        isEquipDirect: true
+                        isEquipDirect: false,
+                        onProgress: async ({ matchedQty, totalOwned }) => {
+                            unsyncedGained += matchedQty;
+                            if (!collectedMap[fragId]) {
+                                collectedMap[fragId] = { fragment_id: fragId, name: fragName, gained: 0 };
+                            }
+                            collectedMap[fragId].gained += matchedQty;
+
+                            if (unsyncedGained >= SYNC_EVERY_FRAGMENTS) {
+                                await sbUpdateTargetQty(t.id, totalOwned);
+                                unsyncedGained = 0;
+                                console.log(`[SB-SYNC] Đã cập nhật tiến độ lên Website: [${fragName}] = ${totalOwned}/${goal}`);
+                            }
+                        }
                     });
 
-                    if (!hRes.ok) {
-                        console.log(`[HUNT-STOP] Dừng săn [${eqName}]: ${hRes.reason}`);
+                    // Đồng bộ phần lẻ (< 5 mảnh) còn lại sau khi kết thúc mục tiêu này
+                    const finalOwned = ownedItems[fragId] || 0;
+                    if (unsyncedGained > 0 || finalOwned !== curOwned) {
+                        await sbUpdateTargetQty(t.id, finalOwned);
+                        console.log(`[SB-SYNC] Lưu tổng kết [${fragName}] = ${finalOwned}/${goal}`);
                     }
 
-                    // Sau khi quét xong hoặc bị dừng giữa chừng -> kiểm tra lại thể lực hiện tại và quyết định tiếp tục hay dừng
-                    const check = await checkStaminaAndDecide(`Sau săn [${eqName}]`);
+                    if (!hRes.ok) {
+                        console.log(`[TARGET-STOP] Dừng mục tiêu [${fragName}]: ${hRes.reason}`);
+                    }
+
+                    const check = await checkStaminaAndDecide(`Sau mục tiêu [${fragName}]`);
                     playerState = check.player;
+                    spAfter = playerState.sp;
                     if (!check.shouldContinue) {
                         stopAll = true;
-                    }
-
-                    if ((ownedEquips[eqId] || 0) <= 0) {
-                        if (stopAll) break;
-                        continue; // Chưa săn được -> next sang thuật khác
+                        break;
                     }
                 }
             }
+        }
 
-            // Học thuật vào ô slotIdx
-            const learnRes = await postRpc("LearnEquip", [eqId, heroId, slotIdx]);
-            if (!learnRes.ok) {
-                console.log(`[LỖI-HỌC] Học [${eqName}] cho [${heroName}] thất bại: ${learnRes.error} -> Next sang thuật khác.`);
+        // ==========================================
+        // BƯỚC 4B: NẾU CÒN SP -> QUAY VỀ LOGIC NÂNG MẢNH CHO TƯỚNG NHƯ BÌNH THƯỜNG
+        // ==========================================
+        if (!stopAll && playerState.sp >= MIN_SP_TO_CONTINUE) {
+            const { defMap: arenaDefMap, defOrder: arenaDefOrder } = await fetchArenaDefenseHeroIds();
+            const herosForEquip = [
+                ...heros.filter(h => arenaDefMap[Number(h.hero_id)]),
+                ...heros.filter(h => !arenaDefMap[Number(h.hero_id)])
+            ];
+            if (arenaDefOrder.length > 0) {
+                const defNames = arenaDefOrder.map(id => (configs.heroMap[id] && configs.heroMap[id].name) || `Hero_${id}`);
+                console.log(`[ARENA-DEF] Ưu tiên học thuật cho ${arenaDefOrder.length} ninja thủ Đấu Trường trước: [${defNames.join(", ")}], sau đó theo Lv giảm dần.`);
+            }
+
+            for (const hero of herosForEquip) {
                 if (stopAll) break;
-                continue;
+
+                const heroId = Number(hero.hero_id);
+                const heroLv = Number(hero.lv) || 0;
+                const heroQuality = Number(hero.quality) || 1;
+                const heroName = (configs.heroMap[heroId] && configs.heroMap[heroId].name) || `Hero_${heroId}`;
+
+                if (heroQuality >= QUALITY_MAX_QUALITY) {
+                    console.log(`[SKIP-HERO] [${heroName}] (Lv.${heroLv}) đã đạt bậc tối đa (${heroQuality}) -> Next sang ninja khác.`);
+                    continue;
+                }
+
+                const qCfg = configs.heroQualityMap[`${heroId}_${heroQuality}`];
+                if (!qCfg) {
+                    console.log(`[SKIP-HERO] Không thấy cấu hình bậc ${heroQuality} cho [${heroName}] -> Next sang ninja khác.`);
+                    continue;
+                }
+
+                const missingSlots = [];
+                for (let slotIdx = 1; slotIdx <= 6; slotIdx++) {
+                    if (Number(hero[`equip_${slotIdx}`]) === 0) {
+                        missingSlots.push({ slotIdx, eqId: Number(qCfg[`equip_${slotIdx}`]) });
+                    }
+                }
+
+                if (missingSlots.length === 0) {
+                    console.log(`[DONE-HERO] [${heroName}] (Lv.${heroLv}, Bậc ${heroQuality}) đã đủ 6 thuật -> Next sang ninja khác.`);
+                    continue;
+                }
+
+                console.log(`\n>>> Đang xử lý Ninja: [${heroName}] | Lv.${heroLv} | Bậc ${heroQuality} | Thiếu ${missingSlots.length} thuật`);
+
+                for (const { slotIdx, eqId } of missingSlots) {
+                    if (stopAll) break;
+
+                    const eqCfg = configs.equipMap[eqId];
+                    if (!eqCfg) {
+                        console.log(`[SKIP-THUAT] Không có cấu hình thuật ID=${eqId} -> Next sang thuật khác.`);
+                        continue;
+                    }
+
+                    const eqName = eqCfg.name || `Equip_${eqId}`;
+                    const reqHeroLv = Number(eqCfg.level) || 0;
+
+                    if (heroLv < reqHeroLv) {
+                        console.log(`[SKIP-THUAT] [${heroName}] (Lv.${heroLv}) chưa đủ Lv.${reqHeroLv} để học [${eqName}] -> Next sang thuật khác.`);
+                        continue;
+                    }
+
+                    if ((ownedEquips[eqId] || 0) <= 0) {
+                        const forgeId = Number(eqCfg.forge_id) || 0;
+                        const forgeAmt = Number(eqCfg.forge_amount) || 1;
+
+                        if (forgeId > 0) {
+                            const haveFrag = ownedItems[forgeId] || 0;
+                            const missingFrag = Math.max(0, forgeAmt - haveFrag);
+
+                            if (missingFrag > 0) {
+                                const stages = getSuggestedStages(eqCfg, configs.itemMap, configs.chapterMap);
+                                console.log(`[HUNT-FRAG] [${heroName}] ô #${slotIdx} thiếu [${eqName}] (cần ${missingFrag} mảnh ID=${forgeId}) | Ải: [${stages.join(", ")}]`);
+
+                                const hRes = await huntTargetAcrossStages({
+                                    stages,
+                                    targetItemId: forgeId,
+                                    needQty: missingFrag,
+                                    playerState,
+                                    lineupCsv,
+                                    configs,
+                                    ownedItems,
+                                    ownedEquips,
+                                    isEquipDirect: false,
+                                    onProgress: ({ matchedQty }) => {
+                                        const fName = (configs.itemMap[forgeId] && configs.itemMap[forgeId].name) || eqName;
+                                        if (!collectedMap[forgeId]) {
+                                            collectedMap[forgeId] = { fragment_id: forgeId, name: fName, gained: 0 };
+                                        }
+                                        collectedMap[forgeId].gained += matchedQty;
+                                    }
+                                });
+
+                                if (!hRes.ok) {
+                                    console.log(`[HUNT-STOP] Dừng săn mảnh [${eqName}]: ${hRes.reason}`);
+                                }
+
+                                const check = await checkStaminaAndDecide(`Sau săn mảnh [${eqName}]`);
+                                playerState = check.player;
+                                spAfter = playerState.sp;
+                                if (!check.shouldContinue) {
+                                    stopAll = true;
+                                }
+                            }
+
+                            if ((ownedItems[forgeId] || 0) >= forgeAmt) {
+                                const compRes = await postRpc("UseItem", [forgeId, 0, 0]);
+                                if (!compRes.ok) {
+                                    console.log(`[LỖI-GHÉP] Ghép [${eqName}] thất bại: ${compRes.error} -> Next sang thuật khác.`);
+                                    if (stopAll) break;
+                                    continue;
+                                }
+                                ownedItems[forgeId] -= forgeAmt;
+                                ownedEquips[eqId] = (ownedEquips[eqId] || 0) + 1;
+                                console.log(`[COMPOSE-OK] Đã ghép xong thuật [${eqName}]!`);
+                            } else {
+                                if (stopAll) break;
+                                continue;
+                            }
+                        } else {
+                            const stages = getSuggestedStages(eqCfg, configs.itemMap, configs.chapterMap);
+                            console.log(`[HUNT-EQUIP] [${heroName}] ô #${slotIdx} thiếu [${eqName}] (rơi trực tiếp) | Ải: [${stages.join(", ")}]`);
+
+                            const hRes = await huntTargetAcrossStages({
+                                stages,
+                                targetItemId: eqId,
+                                needQty: 1,
+                                playerState,
+                                lineupCsv,
+                                configs,
+                                ownedItems,
+                                ownedEquips,
+                                isEquipDirect: true,
+                                onProgress: ({ matchedQty }) => {
+                                    if (!collectedMap[eqId]) {
+                                        collectedMap[eqId] = { fragment_id: eqId, name: eqName, gained: 0 };
+                                    }
+                                    collectedMap[eqId].gained += matchedQty;
+                                }
+                            });
+
+                            if (!hRes.ok) {
+                                console.log(`[HUNT-STOP] Dừng săn [${eqName}]: ${hRes.reason}`);
+                            }
+
+                            const check = await checkStaminaAndDecide(`Sau săn [${eqName}]`);
+                            playerState = check.player;
+                            spAfter = playerState.sp;
+                            if (!check.shouldContinue) {
+                                stopAll = true;
+                            }
+
+                            if ((ownedEquips[eqId] || 0) <= 0) {
+                                if (stopAll) break;
+                                continue;
+                            }
+                        }
+                    }
+
+                    const learnRes = await postRpc("LearnEquip", [eqId, heroId, slotIdx]);
+                    if (!learnRes.ok) {
+                        console.log(`[LỖI-HỌC] Học [${eqName}] cho [${heroName}] thất bại: ${learnRes.error} -> Next sang thuật khác.`);
+                        if (stopAll) break;
+                        continue;
+                    }
+                    ownedEquips[eqId] = Math.max(0, (ownedEquips[eqId] || 0) - 1);
+                    hero[`equip_${slotIdx}`] = 1;
+                    console.log(`[LEARN-OK] Đã học thuật ô #${slotIdx}: [${eqName}] cho [${heroName}]!`);
+                    if (stopAll) break;
+                }
+
+                let allLearned = true;
+                for (let slotIdx = 1; slotIdx <= 6; slotIdx++) {
+                    if (Number(hero[`equip_${slotIdx}`]) === 0) {
+                        allLearned = false;
+                        break;
+                    }
+                }
+                if (allLearned) {
+                    console.log(`[DONE-HERO] [${heroName}] đã học đủ 6/6 thuật -> Next sang ninja khác!`);
+                }
             }
-            ownedEquips[eqId] = Math.max(0, (ownedEquips[eqId] || 0) - 1);
-            hero[`equip_${slotIdx}`] = 1;
-            console.log(`[LEARN-OK] Đã học thuật ô #${slotIdx}: [${eqName}] cho [${heroName}]!`);
-            if (stopAll) break;
         }
 
-        // Kiểm tra xem ninja hiện tại đã đủ 6 thuật chưa -> đủ rồi thì next sang ninja khác
-        let allLearned = true;
-        for (let slotIdx = 1; slotIdx <= 6; slotIdx++) {
-            if (Number(hero[`equip_${slotIdx}`]) === 0) {
-                allLearned = false;
-                break;
-            }
+        const collectedArr = Object.values(collectedMap);
+        await sbInsertRunLog({
+            account_id: account.id || null,
+            account_label: label,
+            server_id: serverId || null,
+            started_at: startedAt,
+            finished_at: new Date().toISOString(),
+            sp_before: spBefore,
+            sp_after: spAfter ?? playerState.sp,
+            collected: collectedArr,
+            status: "success",
+            summary: collectedArr.length > 0
+                ? `Thu thập ${collectedArr.reduce((s, x) => s + x.gained, 0)} mảnh/thuật`
+                : "Hoàn tất phiên (không có mảnh mới)"
+        });
+        console.log(`\n=== HOÀN TẤT PHIÊN CỦA [${label}] ===`);
+    } catch (err) {
+        console.error(`[LỖI PHIÊN] [${label}]:`, err.message);
+        await sbInsertRunLog({
+            account_id: account.id || null,
+            account_label: label,
+            server_id: serverId || null,
+            started_at: startedAt,
+            finished_at: new Date().toISOString(),
+            sp_before: spBefore,
+            sp_after: spAfter,
+            collected: Object.values(collectedMap),
+            status: "error",
+            summary: String(err.message || "Lỗi không xác định")
+        });
+    }
+}
+
+async function main() {
+    console.log("0. Đang tải ConfigData.json...");
+    const configs = await loadGameConfigs();
+
+    if (hasSupabaseConfig()) {
+        console.log("   -> Chế độ Supabase: Đang lấy danh sách tài khoản & danh mục mảnh...");
+        const [accounts, catalogRows] = await Promise.all([
+            sbRequest("game_accounts?is_active=eq.true&select=*&order=created_at.asc"),
+            sbRequest("fragment_catalog?select=*")
+        ]);
+
+        const sbCatalogMap = Object.create(null);
+        for (const c of (catalogRows || [])) {
+            sbCatalogMap[Number(c.id)] = c;
         }
-        if (allLearned) {
-            console.log(`[DONE-HERO] [${heroName}] đã học đủ 6/6 thuật -> Next sang ninja khác!`);
+
+        const activeAccounts = Array.isArray(accounts) ? accounts : [];
+        if (activeAccounts.length === 0) {
+            console.log("[SB] Không có tài khoản nào đang bật (is_active = true). Kết thúc.");
+            return;
         }
+
+        console.log(`[SB] Tìm thấy ${activeAccounts.length} tài khoản đang bật -> Chạy tuần tự...`);
+        for (const acc of activeAccounts) {
+            await runAccountSession(acc, configs, sbCatalogMap);
+        }
+        return;
     }
 
-    console.log("\n=== HOÀN TẤT TÁC VỤ AUTO QUÉT MẢNH THUẬT ===");
+    // Chế độ chạy lẻ không dùng Supabase (dùng GAME_USER / GAME_PASS)
+    if (!activeUsername || !activePassword) {
+        throw new Error("Thiếu SUPABASE_URL/SUPABASE_SERVICE_ROLE_KEY hoặc GAME_USER/GAME_PASS.");
+    }
+    await runAccountSession({
+        id: null,
+        label: activeUsername,
+        game_user: activeUsername,
+        game_pass: activePassword,
+        server_id: null
+    }, configs, Object.create(null));
 }
 
 main().catch(err => {
