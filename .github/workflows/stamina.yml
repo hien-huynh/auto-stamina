@@ -17,6 +17,8 @@ jobs:
 
       - name: Auto stamina
         env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           GAME_SERVER_URL: ${{ secrets.GAME_SERVER_URL }}
           GAME_USER: ${{ secrets.GAME_USER }}
           GAME_PASS: ${{ secrets.GAME_PASS }}
