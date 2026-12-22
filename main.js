@@ -11,7 +11,8 @@ async function runAccountSession(account, configs, sbCatalogMap) {
     const client = createGameClient({
         username: account.game_user,
         password: account.game_pass,
-        serverId
+        serverId,
+        nrb: configs.clientNrb
     });
 
     console.log(`\n==================================================`);
@@ -37,7 +38,7 @@ async function runAccountSession(account, configs, sbCatalogMap) {
         await runAutoOccupyBoneTreasureIf1AM(client, heros, configs.heroMap);
 
         // Cướp cứ điểm (>= 20 KC) nếu đúng khung giờ VN (09:00-09:59)
-        const plunderRes = await runAutoPlunderTreasureAt9AM(client, configs.rawText, {
+        const plunderRes = await runAutoPlunderTreasureAt9AM(client, configs, {
             playerAttr: playerState.rawAttr,
             herosObj,
             bagData
