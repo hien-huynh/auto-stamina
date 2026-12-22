@@ -1,6 +1,7 @@
 const { MIN_SP_TO_CONTINUE, loadGameConfigs, createGameClient } = require("./core/gameClient");
 const supabase = require("./core/supabaseClient");
 const { runAutoOccupyBoneTreasureIf1AM, runAutoPlunderTreasureAt9AM } = require("./tasks/treasure");
+const { runAutoArenaAll3 } = require("./tasks/arena");
 const { runHuntTargetsAndDefaults } = require("./tasks/huntFragments");
 
 async function runAccountSession(account, configs, sbCatalogMap) {
@@ -44,7 +45,11 @@ async function runAccountSession(account, configs, sbCatalogMap) {
             bagData
         });
 
+        // Đánh 1 lượt cả 3 đấu trường (Thường / Giới Hạn / Lôi Đài Kage)
+        const arenaRes = await runAutoArenaAll3(client, heros);
+
         const plunderNote = (!plunderRes.skipped) ? ` | Cướp CĐ: ${plunderRes.wins} trận (+${plunderRes.totalKC} KC)` : "";
+        const arenaNote = arenaRes ? ` | Đấu trường: ${arenaRes.fought}/3 (Thắng ${arenaRes.wins})` : "";
 
         if (playerState.sp < MIN_SP_TO_CONTINUE) {
             console.log(`[DỪNG] Thể lực ban đầu quá thấp (${playerState.sp} < ${MIN_SP_TO_CONTINUE} SP). Kết thúc phiên của [${label}].`);
@@ -58,7 +63,7 @@ async function runAccountSession(account, configs, sbCatalogMap) {
                 sp_after: spBefore,
                 collected: [],
                 status: "success",
-                summary: `Bỏ qua quét vì SP thấp (${spBefore} < ${MIN_SP_TO_CONTINUE})` + plunderNote
+                summary: `Bỏ qua quét vì SP thấp (${spBefore} < ${MIN_SP_TO_CONTINUE})` + plunderNote + arenaNote
             });
             return;
         }
@@ -89,7 +94,7 @@ async function runAccountSession(account, configs, sbCatalogMap) {
             sp_after: spAfter,
             collected: collectedArr,
             status: "success",
-            summary: (fragSum > 0 ? `Thu thập ${fragSum} mảnh/thuật` : "Hoàn tất phiên (không có mảnh mới)") + plunderNote
+            summary: (fragSum > 0 ? `Thu thập ${fragSum} mảnh/thuật` : "Hoàn tất phiên (không có mảnh mới)") + plunderNote + arenaNote
         });
         console.log(`\n=== HOÀN TẤT PHIÊN CỦA [${label}] ===`);
     } catch (err) {
