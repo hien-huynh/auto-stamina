@@ -142,18 +142,22 @@ function createHeadlessSandbox() {
     return sandbox;
 }
 
-async function getHeadlessEngine(rawConfigText) {
+async function getHeadlessEngine(rawConfigText, bundleOpts = {}) {
     if (cachedEngine) return cachedEngine;
 
-    console.log("[ENGINE] Đang tải game.ef152b9d.js & nrpatch.581d653c.js từ server để chạy Battle Engine...");
-    const [gRes, pRes] = await Promise.all([
-        fetch(GAME_BUNDLE_URL),
-        fetch(NRPATCH_BUNDLE_URL)
-    ]);
-    if (!gRes.ok) throw new Error(`Không tải được game.ef152b9d.js: HTTP ${gRes.status}`);
+    const gUrl = bundleOpts.gameBundleUrl || GAME_BUNDLE_URL;
+    const pUrl = bundleOpts.nrpatchBundleUrl || NRPATCH_BUNDLE_URL;
 
+    console.log(`[ENGINE] Đang tải ${gUrl.split("/").pop()} & ${pUrl.split("/").pop()} từ server để chạy Battle Engine...`);
+    const gRes = await fetch(gUrl);
+    if (!gRes.ok) throw new Error(`Không tải được ${gUrl}: HTTP ${gRes.status}`);
     const gCode = await gRes.text();
-    const pCode = pRes.ok ? await pRes.text() : "";
+
+    let pCode = bundleOpts.nrpatchText || "";
+    if (!pCode) {
+        const pRes = await fetch(pUrl).catch(() => null);
+        if (pRes && pRes.ok) pCode = await pRes.text();
+    }
 
     const sandbox = createHeadlessSandbox();
     vm.createContext(sandbox);
