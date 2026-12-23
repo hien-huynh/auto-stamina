@@ -11,6 +11,7 @@ on:
           - normal
           - check_sp
           - buy_sp_only
+          - arena_all
           - sweep_all
           - sweep_san_bat
           - sweep_thi_luyen

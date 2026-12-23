@@ -67,6 +67,28 @@ async function runAccountSession(account, configs, sbCatalogMap, runOpts = {}) {
             return;
         }
 
+        // Chế độ Đánh 1 phát 3 Đấu Trường (Thường + Giới Hạn + Lôi Đài Kage)
+        if (runMode === "arena_all") {
+            const arenaRes = await runAutoArenaAll3(client, heros, configs.heroMap);
+            playerState = await client.fetchPlayerState();
+            spAfter = playerState.sp;
+            await syncAccountSnapshot(client, account, configs, playerState);
+            await supabase.insertRunLog({
+                account_id: account.id || null,
+                account_label: label,
+                server_id: serverId || null,
+                started_at: startedAt,
+                finished_at: new Date().toISOString(),
+                sp_before: spBefore,
+                sp_after: spAfter,
+                collected: [],
+                status: "success",
+                summary: arenaRes.summary
+            });
+            console.log(`\n=== HOÀN TẤT 3 ĐẤU TRƯỜNG CỦA [${label}]: ${arenaRes.summary} ===`);
+            return;
+        }
+
         // Chế độ Càn quét hàng ngày (Rừng săn bắt / Thí luyện / Vĩ thú / Tranh bá / Tất cả)
         if (runMode.startsWith("sweep_")) {
             const sweepOut = await runSweepTask(client, configs, playerState, runMode, ownedItems);
@@ -127,7 +149,7 @@ async function runAccountSession(account, configs, sbCatalogMap, runOpts = {}) {
         });
 
         // Đánh 1 lượt cả 3 đấu trường (Thường / Giới Hạn / Lôi Đài Kage)
-        const arenaRes = await runAutoArenaAll3(client, heros);
+        const arenaRes = await runAutoArenaAll3(client, heros, configs.heroMap);
 
         const plunderNote = (!plunderRes.skipped) ? ` | Cướp CĐ: ${plunderRes.wins} trận (+${plunderRes.totalKC} KC)` : "";
         const arenaNote = arenaRes ? ` | Đấu trường: ${arenaRes.fought}/3 (Thắng ${arenaRes.wins})` : "";
