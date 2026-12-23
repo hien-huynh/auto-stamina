@@ -48,6 +48,7 @@ async function updateAccountSnapshot(accountId, snapshot) {
         last_checked_at: new Date().toISOString()
     };
     const optionalCols = [
+        "last_heros",
         "last_arena_stats",
         "last_gold",
         "last_gold_bought",
@@ -124,11 +125,29 @@ async function insertRunLog(payload) {
     }
 }
 
+async function upsertAppSetting(key, value) {
+    if (!hasConfig() || !key) return;
+    try {
+        await sbRequest("app_settings?on_conflict=key", {
+            method: "POST",
+            prefer: "resolution=merge-duplicates",
+            body: {
+                key: String(key),
+                value: typeof value === "string" ? value : JSON.stringify(value),
+                updated_at: new Date().toISOString()
+            }
+        });
+    } catch (err) {
+        console.log(`[SB-WARN] Không thể lưu app_settings (${key}): ${err.message}`);
+    }
+}
+
 module.exports = {
     hasConfig,
     getActiveAccounts,
     getAccountById,
     updateAccountSnapshot,
+    upsertAppSetting,
     getFragmentCatalogMap,
     getHuntTargets,
     getDefaultFragments,

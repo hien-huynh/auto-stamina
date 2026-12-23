@@ -18,7 +18,40 @@ function formatArenaStatsNote(arenaStats, modes = ["normal", "limited", "kage"])
     return parts.length > 0 ? ` | ${parts.join(", ")}` : "";
 }
 
-async function syncAccountSnapshot(client, account, configs, playerState, spBuyStatus = null, includeFullStats = false, prefetchedDailyWelfare = null, prefetchedGoldStatus = null) {
+function buildHerosSnapshot(heros, ownedItems = {}, ownedEquips = {}) {
+    const compactItems = Object.create(null);
+    for (const k of Object.keys(ownedItems || {})) {
+        const amt = Number(ownedItems[k]) || 0;
+        if (amt > 0) compactItems[k] = amt;
+    }
+    const compactEquips = Object.create(null);
+    for (const k of Object.keys(ownedEquips || {})) {
+        const amt = Number(ownedEquips[k]) || 0;
+        if (amt > 0) compactEquips[k] = amt;
+    }
+    const list = (Array.isArray(heros) ? heros : []).map((h) => ({
+        id: Number(h.hero_id || h.id) || 0,
+        lv: Number(h.lv || h.level) || 1,
+        q: Number(h.quality) || 1,
+        eq: [
+            Number(h.equip_1) ? 1 : 0,
+            Number(h.equip_2) ? 1 : 0,
+            Number(h.equip_3) ? 1 : 0,
+            Number(h.equip_4) ? 1 : 0,
+            Number(h.equip_5) ? 1 : 0,
+            Number(h.equip_6) ? 1 : 0
+        ]
+    })).filter((x) => x.id > 0);
+
+    return {
+        heros: list,
+        items: compactItems,
+        equips: compactEquips,
+        updated_at: new Date().toISOString()
+    };
+}
+
+async function syncAccountSnapshot(client, account, configs, playerState, spBuyStatus = null, includeFullStats = false, prefetchedDailyWelfare = null, prefetchedGoldStatus = null, herosSnapshot = null) {
     if (!supabase.hasConfig() || !account || !account.id) {
         return { spBuyStatus, goldBuyStatus: prefetchedGoldStatus, arenaStats: null, dailyWelfare: prefetchedDailyWelfare };
     }
@@ -50,6 +83,9 @@ async function syncAccountSnapshot(client, account, configs, playerState, spBuyS
         payload.last_daily_events = dailyWelfare;
     } else if (dailyWelfare) {
         payload.last_daily_events = dailyWelfare;
+    }
+    if (herosSnapshot) {
+        payload.last_heros = herosSnapshot;
     }
     await supabase.updateAccountSnapshot(account.id, payload);
     return { spBuyStatus: status, goldBuyStatus: goldStatus, arenaStats, dailyWelfare };
@@ -91,7 +127,8 @@ async function runAccountSession(account, configs, sbCatalogMap, runOpts = {}) {
         spAfter = playerState.sp;
 
         const { heros, lineupCsv, ownedItems, ownedEquips, herosObj, bagData } = await client.fetchHerosAndBag();
-        const initSync = await syncAccountSnapshot(client, account, configs, playerState, null, runMode === "check_sp");
+        const getHerosSnap = () => buildHerosSnapshot(heros, ownedItems, ownedEquips);
+        const initSync = await syncAccountSnapshot(client, account, configs, playerState, null, runMode === "check_sp", null, null, getHerosSnap());
         let spBuyStatus = initSync.spBuyStatus;
         let goldBuyStatus = initSync.goldBuyStatus;
         let arenaStats = initSync.arenaStats;
@@ -375,7 +412,7 @@ async function runAccountSession(account, configs, sbCatalogMap, runOpts = {}) {
         playerState = huntOut.playerState || playerState;
         spAfter = huntOut.spAfter;
 
-        const endSync = await syncAccountSnapshot(client, account, configs, playerState, null, includeArenaStatsInSummary);
+        const endSync = await syncAccountSnapshot(client, account, configs, playerState, null, includeArenaStatsInSummary, null, null, getHerosSnap());
         const arenaCountsNote = includeArenaStatsInSummary ? formatArenaStatsNote(endSync.arenaStats, ["normal", "limited", "kage"]) : "";
 
         const collectedArr = Object.values(collectedMap);
