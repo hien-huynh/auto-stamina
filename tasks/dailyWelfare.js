@@ -10,12 +10,115 @@ const DEFAULT_DAILY_WELFARE_KINDS = [
 // ActiveView.TYPE_* cần bỏ qua khi nhận thưởng tự động (không phải mốc nhận quà thường)
 const NON_CLAIMABLE_TYPES = new Set([15, 100, 101, 102]);
 
-function getVnDateKey() {
+// Nhiệm Vụ Hàng Ngày -> Nhận Thể Lực miễn phí (Mission.TYPE_SP = 12)
+const MISSION_TYPE_SP = 12;
+const FREE_SP_SLOTS = [
+    { key: "12", label: "12:00 – 14:00", sp: 120, startHour: 12, endHour: 14 },
+    { key: "18", label: "18:00 – 20:00", sp: 60, startHour: 18, endHour: 20 },
+    { key: "21", label: "21:00 – 24:00", sp: 60, startHour: 21, endHour: 24 }
+];
+
+function getVnNowParts() {
     const vn = new Date(Date.now() + 7 * 60 * 60 * 1000);
-    const y = vn.getUTCFullYear();
-    const m = String(vn.getUTCMonth() + 1).padStart(2, "0");
-    const d = String(vn.getUTCDate()).padStart(2, "0");
-    return `${y}-${m}-${d}`;
+    return {
+        year: vn.getUTCFullYear(),
+        month: vn.getUTCMonth() + 1,
+        day: vn.getUTCDate(),
+        hour: vn.getUTCHours(),
+        minute: vn.getUTCMinutes()
+    };
+}
+
+function getVnDateKey() {
+    const p = getVnNowParts();
+    return `${p.year}-${String(p.month).padStart(2, "0")}-${String(p.day).padStart(2, "0")}`;
+}
+
+async function fetchDailyFreeSpStatus(client) {
+    const vnNow = getVnNowParts();
+    const res = await client.postRpc("DailyInfo", []);
+    const dailyCount = (res.ok && res.data && res.data.dailyCount && typeof res.data.dailyCount === "object")
+        ? res.data.dailyCount
+        : {};
+
+    const slots = FREE_SP_SLOTS.map((s) => {
+        // Lưu ý: game dùng chính xác key "PLAYER_COMPLETE_DAILT_TASK_12_<hour>" (có chữ DAILT)
+        const flagKey = `PLAYER_COMPLETE_DAILT_TASK_${MISSION_TYPE_SP}_${s.key}`;
+        const claimed = Number(dailyCount[flagKey]) > 0;
+        const isOpenNow = vnNow.hour >= s.startHour && vnNow.hour < s.endHour;
+        return {
+            key: s.key,
+            label: s.label,
+            sp: s.sp,
+            startHour: s.startHour,
+            endHour: s.endHour,
+            claimed,
+            canClaimNow: isOpenNow && !claimed
+        };
+    });
+
+    return {
+        date_vn: getVnDateKey(),
+        updated_at: new Date().toISOString(),
+        slots
+    };
+}
+
+async function claimDailyFreeSp(client, configs, playerState) {
+    console.log("\n[FREE-SP] Đang kiểm tra Nhiệm Vụ Hàng Ngày -> Nhận Thể Lực (12h / 18h / 21h)...");
+    const beforeFreeSp = await fetchDailyFreeSpStatus(client);
+    const activeSlot = beforeFreeSp.slots.find((s) => s.canClaimNow);
+
+    if (!activeSlot) {
+        const vnNow = getVnNowParts();
+        const inWindow = beforeFreeSp.slots.find((s) => vnNow.hour >= s.startHour && vnNow.hour < s.endHour);
+        const msg = inWindow
+            ? `Khung giờ ${inWindow.label} đã nhận SP rồi`
+            : `Hiện tại (${String(vnNow.hour).padStart(2, "0")}:${String(vnNow.minute).padStart(2, "0")} VN) chưa nằm trong khung 12h–14h, 18h–20h hoặc 21h–24h`;
+        console.log(`[FREE-SP] Bỏ qua: ${msg}`);
+        const dailyWelfare = await fetchDailyWelfare(client, configs, playerState, beforeFreeSp);
+        return {
+            claimed: false,
+            slot: inWindow || null,
+            addedSp: 0,
+            dailyWelfare,
+            playerState,
+            summary: `Nhận SP miễn phí: ${msg}`
+        };
+    }
+
+    const spBefore = Number(playerState && playerState.sp) || 0;
+    // Đúng trình tự HonorItemRender.toReach: DailyTaskAward([12]) -> SpInfo([])
+    const awardRes = await client.postRpc("DailyTaskAward", [MISSION_TYPE_SP]);
+    if (!awardRes.ok) {
+        console.log(`[FREE-SP] Lỗi DailyTaskAward([12]): ${awardRes.error || "lỗi"}`);
+        const dailyWelfare = await fetchDailyWelfare(client, configs, playerState);
+        return {
+            claimed: false,
+            slot: activeSlot,
+            addedSp: 0,
+            dailyWelfare,
+            playerState,
+            summary: `Nhận SP miễn phí (${activeSlot.label}) thất bại: ${awardRes.error || "lỗi"}`
+        };
+    }
+
+    await client.postRpc("SpInfo", []);
+    await sleep(300);
+    const freshPlayer = await client.fetchPlayerState();
+    const addedSp = Math.max(activeSlot.sp, (Number(freshPlayer.sp) || 0) - spBefore);
+    const dailyWelfare = await fetchDailyWelfare(client, configs, freshPlayer);
+
+    const summary = `Nhận SP miễn phí (${activeSlot.label}): +${addedSp} SP`;
+    console.log(`[FREE-SP] Thành công! ${summary} (SP: ${spBefore} -> ${freshPlayer.sp})`);
+    return {
+        claimed: true,
+        slot: activeSlot,
+        addedSp,
+        dailyWelfare,
+        playerState: freshPlayer,
+        summary
+    };
 }
 
 // Đọc nhóm 3 (index = 2) trong ConfigGlobalVar.ACTIVITI_TITLE -> chính xác là mục "Phúc Lợi Ngày" (act_bar_title_3)
@@ -100,13 +203,14 @@ function cleanIntro(raw) {
     return s.replace(/;/g, " ").replace(/\s+/g, " ").trim();
 }
 
-// Lấy toàn bộ danh sách mục "Hoạt động -> Phúc Lợi Ngày" (chỉ lấy Phúc Lợi Ngày, không lấy nhóm khác)
-async function fetchDailyWelfare(client, configs, playerState) {
+// Lấy toàn bộ danh sách mục "Hoạt động -> Phúc Lợi Ngày" + trạng thái Nhận SP miễn phí (DailyInfo)
+async function fetchDailyWelfare(client, configs, playerState, prefetchedFreeSp = null) {
     const result = {
         date_vn: getVnDateKey(),
         updated_at: new Date().toISOString(),
         claimable_count: 0,
         total_count: 0,
+        free_sp: prefetchedFreeSp || await fetchDailyFreeSpStatus(client),
         groups: []
     };
 
@@ -274,6 +378,8 @@ async function claimDailyWelfare(client, configs, playerState, selectedEventIds 
 
 module.exports = {
     getDailyWelfareKindSet,
+    fetchDailyFreeSpStatus,
+    claimDailyFreeSp,
     fetchDailyWelfare,
     claimDailyWelfare
 };

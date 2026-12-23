@@ -4,7 +4,7 @@ const { runAutoOccupyBoneTreasureIf1AM, runAutoPlunderTreasureAt9AM } = require(
 const { fetchArenaDailyStats, runAutoArena, runAutoArenaAll3 } = require("./tasks/arena");
 const { runHuntTargetsAndDefaults } = require("./tasks/huntFragments");
 const { SECTION_DELAY_MS, runSweepTask } = require("./tasks/sweepDaily");
-const { fetchDailyWelfare, claimDailyWelfare } = require("./tasks/dailyWelfare");
+const { fetchDailyWelfare, claimDailyWelfare, claimDailyFreeSp } = require("./tasks/dailyWelfare");
 
 function formatArenaStatsNote(arenaStats, modes = ["normal", "limited", "kage"]) {
     if (!arenaStats || !Array.isArray(modes) || modes.length === 0) return "";
@@ -135,6 +135,28 @@ async function runAccountSession(account, configs, sbCatalogMap, runOpts = {}) {
                 summary
             });
             console.log(`\n=== HOÀN TẤT MUA VÀNG CỦA [${label}]: ${summary} ===`);
+            return;
+        }
+
+        // Chế độ Nhận Thể Lực miễn phí từ Nhiệm Vụ Hàng Ngày (12h–14h / 18h–20h / 21h–24h)
+        if (runMode === "claim_free_sp") {
+            const fOut = await claimDailyFreeSp(client, configs, playerState);
+            if (fOut.playerState) playerState = fOut.playerState;
+            spAfter = playerState.sp;
+            await syncAccountSnapshot(client, account, configs, playerState, null, true, fOut.dailyWelfare);
+            await supabase.insertRunLog({
+                account_id: account.id || null,
+                account_label: label,
+                server_id: serverId || null,
+                started_at: startedAt,
+                finished_at: new Date().toISOString(),
+                sp_before: spBefore,
+                sp_after: spAfter,
+                collected: [],
+                status: "success",
+                summary: fOut.summary
+            });
+            console.log(`\n=== HOÀN TẤT NHẬN SP MIỄN PHÍ CỦA [${label}]: ${fOut.summary} ===`);
             return;
         }
 
