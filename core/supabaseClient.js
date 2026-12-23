@@ -45,7 +45,7 @@ async function getFragmentCatalogMap() {
 }
 
 async function getHuntTargets(accountId) {
-    const rows = await sbRequest(`hunt_targets?account_id=eq.${encodeURIComponent(accountId)}&select=*&order=fragment_id.asc`);
+    const rows = await sbRequest(`hunt_targets?account_id=eq.${encodeURIComponent(accountId)}&select=*&order=sort_order.asc,updated_at.asc,fragment_id.asc`);
     return Array.isArray(rows) ? rows : [];
 }
 

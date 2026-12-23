@@ -49,6 +49,7 @@ async function huntTargetAcrossStages({
     stages,
     targetItemId,
     needQty,
+    minDrop = 1,
     playerState,
     lineupCsv,
     configs,
@@ -190,7 +191,8 @@ async function huntTargetAcrossStages({
             }
         }
 
-        if (matchedQty < 1) {
+        const minDropNeed = Math.min(Math.max(1, Number(minDrop) || 1), Math.max(1, needQty - gained));
+        if (matchedQty < minDropNeed) {
             await pacer.wait();
             continue;
         }
@@ -277,8 +279,9 @@ async function runHuntTargetsAndDefaults({
                 const frag = sbCatalogMap[fragId] || configs.itemMap[fragId] || { id: fragId, name: `Mảnh_${fragId}` };
                 const fragName = frag.name || `Mảnh_${fragId}`;
                 const stages = getStagesForCatalogFragment(frag, configs);
+                const minDrop = Math.max(1, Number(t.min_drop) || 1);
 
-                console.log(`\n[TARGET-HUNT] Mục tiêu [${fragName}] (ID=${fragId}): Hiện có ${curOwned}/${goal} (thiếu ${missing}) | Số ải: ${stages.length}`);
+                console.log(`\n[TARGET-HUNT] Mục tiêu [${fragName}] (ID=${fragId}): Hiện có ${curOwned}/${goal} (thiếu ${missing}, Min ${minDrop}/trận) | Số ải: ${stages.length}`);
 
                 let unsyncedGained = 0;
                 const hRes = await huntTargetAcrossStages({
@@ -286,6 +289,7 @@ async function runHuntTargetsAndDefaults({
                     stages,
                     targetItemId: fragId,
                     needQty: missing,
+                    minDrop,
                     playerState,
                     lineupCsv,
                     configs,
@@ -345,14 +349,16 @@ async function runHuntTargetsAndDefaults({
                 const fragName = frag.name || `Mảnh_${fragId}`;
                 const stages = getStagesForCatalogFragment(frag, configs);
                 const beforeOwned = ownedItems[fragId] || 0;
+                const minDrop = Math.max(1, Number(def.min_drop) || 1);
 
-                console.log(`\n[DEFAULT-HUNT] (#${idx + 1}/${defaultList.length}) Mảnh mặc định [${fragName}] (ID=${fragId}) | Hiện có: ${beforeOwned} | Số ải: ${stages.length}`);
+                console.log(`\n[DEFAULT-HUNT] (#${idx + 1}/${defaultList.length}) Mảnh mặc định [${fragName}] (ID=${fragId}) | Hiện có: ${beforeOwned} | Min ${minDrop}/trận | Số ải: ${stages.length}`);
 
                 const hRes = await huntTargetAcrossStages({
                     client,
                     stages,
                     targetItemId: fragId,
                     needQty: 9999,
+                    minDrop,
                     playerState,
                     lineupCsv,
                     configs,
