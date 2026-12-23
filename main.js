@@ -3,6 +3,7 @@ const supabase = require("./core/supabaseClient");
 const { runAutoOccupyBoneTreasureIf1AM, runAutoPlunderTreasureAt9AM } = require("./tasks/treasure");
 const { runAutoArenaAll3 } = require("./tasks/arena");
 const { runHuntTargetsAndDefaults } = require("./tasks/huntFragments");
+const { runSweepTask } = require("./tasks/sweepDaily");
 
 async function syncAccountSnapshot(client, account, configs, playerState, spBuyStatus = null) {
     if (!supabase.hasConfig() || !account || !account.id) return spBuyStatus;
@@ -63,6 +64,28 @@ async function runAccountSession(account, configs, sbCatalogMap, runOpts = {}) {
                 }
             }
             console.log(`[CHECK-ONLY] Hoàn tất kiểm tra [${label}]: ${playerState.sp} SP | ${spBuyStatus ? `${spBuyStatus.boughtToday}/${spBuyStatus.maxBuy}` : "?"} lượt mua SP | ${playerState.stone} KC.`);
+            return;
+        }
+
+        // Chế độ Càn quét hàng ngày (Rừng săn bắt / Thí luyện / Vĩ thú / Tranh bá / Tất cả)
+        if (runMode.startsWith("sweep_")) {
+            const sweepOut = await runSweepTask(client, configs, playerState, runMode, ownedItems);
+            playerState = sweepOut.playerState || playerState;
+            spAfter = playerState.sp;
+            await syncAccountSnapshot(client, account, configs, playerState);
+            await supabase.insertRunLog({
+                account_id: account.id || null,
+                account_label: label,
+                server_id: serverId || null,
+                started_at: startedAt,
+                finished_at: new Date().toISOString(),
+                sp_before: spBefore,
+                sp_after: spAfter,
+                collected: [],
+                status: "success",
+                summary: sweepOut.summary
+            });
+            console.log(`\n=== HOÀN TẤT CÀN QUÉT CỦA [${label}]: ${sweepOut.summary} ===`);
             return;
         }
 

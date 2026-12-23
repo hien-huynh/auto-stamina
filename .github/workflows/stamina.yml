@@ -4,13 +4,18 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: 'Chế độ chạy (normal / check_sp / buy_sp_only)'
+        description: 'Chế độ chạy (normal / check_sp / buy_sp_only / sweep_*)'
         required: false
         type: choice
         options:
           - normal
           - check_sp
           - buy_sp_only
+          - sweep_all
+          - sweep_san_bat
+          - sweep_thi_luyen
+          - sweep_vi_thu
+          - sweep_tranh_ba
         default: normal
       target_account_id:
         description: 'ID tài khoản cần chạy (để trống = chạy tất cả acc đang bật)'
