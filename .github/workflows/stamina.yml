@@ -13,6 +13,9 @@ on:
           - buy_sp_only
           - custom_tasks
           - arena_all
+          - arena_normal
+          - arena_limited
+          - arena_kage
           - sweep_all
           - sweep_san_bat
           - sweep_thi_luyen
@@ -35,7 +38,7 @@ on:
         type: boolean
         default: false
       sweep_tasks:
-        description: 'Danh sách mục cần chạy (san_bat,thi_luyen,vi_thu,tranh_ba,arena)'
+        description: 'Danh sách mục cần chạy (san_bat,thi_luyen,vi_thu,tranh_ba,arena_normal,arena_limited,arena_kage)'
         required: false
         type: string
         default: ''

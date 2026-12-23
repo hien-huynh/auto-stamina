@@ -1,21 +1,27 @@
 const { MIN_SP_TO_CONTINUE, sleep, loadGameConfigs, createGameClient } = require("./core/gameClient");
 const supabase = require("./core/supabaseClient");
 const { runAutoOccupyBoneTreasureIf1AM, runAutoPlunderTreasureAt9AM } = require("./tasks/treasure");
-const { runAutoArenaAll3 } = require("./tasks/arena");
+const { fetchArenaDailyStats, runAutoArena, runAutoArenaAll3 } = require("./tasks/arena");
 const { runHuntTargetsAndDefaults } = require("./tasks/huntFragments");
 const { SECTION_DELAY_MS, runSweepTask } = require("./tasks/sweepDaily");
 
-async function syncAccountSnapshot(client, account, configs, playerState, spBuyStatus = null) {
-    if (!supabase.hasConfig() || !account || !account.id) return spBuyStatus;
+async function syncAccountSnapshot(client, account, configs, playerState, spBuyStatus = null, includeArenaStats = false) {
+    if (!supabase.hasConfig() || !account || !account.id) return { spBuyStatus, arenaStats: null };
     const status = spBuyStatus || await client.fetchSpBuyStatus(configs.spBuyTiers, playerState.vipLv);
-    await supabase.updateAccountSnapshot(account.id, {
+    const payload = {
         last_sp: playerState.sp,
         last_stone: playerState.stone,
         last_vip_lv: playerState.vipLv,
         last_sp_bought: status.boughtToday,
         last_sp_max_buy: status.maxBuy
-    });
-    return status;
+    };
+    let arenaStats = null;
+    if (includeArenaStats) {
+        arenaStats = await fetchArenaDailyStats(client);
+        payload.last_arena_stats = arenaStats;
+    }
+    await supabase.updateAccountSnapshot(account.id, payload);
+    return { spBuyStatus: status, arenaStats };
 }
 
 async function runAccountSession(account, configs, sbCatalogMap, runOpts = {}) {
@@ -49,10 +55,12 @@ async function runAccountSession(account, configs, sbCatalogMap, runOpts = {}) {
         spAfter = playerState.sp;
 
         const { heros, lineupCsv, ownedItems, ownedEquips, herosObj, bagData } = await client.fetchHerosAndBag();
-        let spBuyStatus = await syncAccountSnapshot(client, account, configs, playerState);
+        const initSync = await syncAccountSnapshot(client, account, configs, playerState, null, runMode === "check_sp");
+        let spBuyStatus = initSync.spBuyStatus;
+        let arenaStats = initSync.arenaStats;
         console.log(`   -> Team Lv.${playerState.teamLv} | VIP.${playerState.vipLv} | SP: ${playerState.sp} | Lượt mua SP: ${spBuyStatus ? `${spBuyStatus.boughtToday}/${spBuyStatus.maxBuy}` : "?"} | KC: ${playerState.stone}`);
 
-        // Chế độ chỉ Kiểm tra SP + đồng bộ số mảnh hiện có trong túi lên Website
+        // Chế độ chỉ Kiểm tra SP + đồng bộ số mảnh hiện có trong túi + đếm lượt Đấu Trường hôm nay lên Website
         if (runMode === "check_sp") {
             if (supabase.hasConfig() && account.id) {
                 const targetList = await supabase.getHuntTargets(account.id);
@@ -63,18 +71,28 @@ async function runAccountSession(account, configs, sbCatalogMap, runOpts = {}) {
                     }
                 }
             }
-            console.log(`[CHECK-ONLY] Hoàn tất kiểm tra [${label}]: ${playerState.sp} SP | ${spBuyStatus ? `${spBuyStatus.boughtToday}/${spBuyStatus.maxBuy}` : "?"} lượt mua SP | ${playerState.stone} KC.`);
+            const arenaLog = arenaStats
+                ? ` | Đấu trường hôm nay: ${arenaStats.total_all} trận (Thường ${arenaStats.normal.total}, Giới hạn ${arenaStats.limited.total}, Kage ${arenaStats.kage.total})`
+                : "";
+            console.log(`[CHECK-ONLY] Hoàn tất kiểm tra [${label}]: ${playerState.sp} SP | ${spBuyStatus ? `${spBuyStatus.boughtToday}/${spBuyStatus.maxBuy}` : "?"} lượt mua SP | ${playerState.stone} KC${arenaLog}.`);
             return;
         }
 
-        // Chế độ chạy các mục đã chọn từ tab Càn Quét (kết hợp tùy ý Rừng / Thí luyện / Vĩ thú / Tranh bá / 3 Đấu trường)
+        // Chế độ chạy các mục đã chọn từ tab Càn Quét (kết hợp tùy ý Rừng / Thí luyện / Vĩ thú / Tranh bá / từng Đấu trường)
         if (runMode === "custom_tasks") {
             const rawKeys = String(runOpts.sweepTasks || "")
                 .split(",")
                 .map((s) => s.trim().toLowerCase())
                 .filter(Boolean);
             const sweepKeys = rawKeys.filter((k) => ["san_bat", "thi_luyen", "vi_thu", "tranh_ba"].includes(k));
-            const wantArena = rawKeys.includes("arena");
+            const arenaModes = [];
+            if (rawKeys.includes("arena")) {
+                arenaModes.push("normal", "limited", "kage");
+            } else {
+                if (rawKeys.includes("arena_normal")) arenaModes.push("normal");
+                if (rawKeys.includes("arena_limited")) arenaModes.push("limited");
+                if (rawKeys.includes("arena_kage")) arenaModes.push("kage");
+            }
             const summaryParts = [];
             let stoppedByNoTickets = false;
 
@@ -85,19 +103,20 @@ async function runAccountSession(account, configs, sbCatalogMap, runOpts = {}) {
                 summaryParts.push(sweepOut.summary);
             }
 
-            if (wantArena && !stoppedByNoTickets) {
+            if (arenaModes.length > 0 && !stoppedByNoTickets) {
                 if (sweepKeys.length > 0) {
-                    console.log(`[CUSTOM-TASKS] Nghỉ ${SECTION_DELAY_MS / 1000}s trước khi chuyển sang 3 Đấu Trường...`);
+                    console.log(`[CUSTOM-TASKS] Nghỉ ${SECTION_DELAY_MS / 1000}s trước khi chuyển sang Đấu Trường...`);
                     await sleep(SECTION_DELAY_MS);
                 }
-                const arenaRes = await runAutoArenaAll3(client, heros, configs.heroMap);
+                const arenaRes = await runAutoArena(client, heros, configs.heroMap, arenaModes);
                 playerState = await client.fetchPlayerState();
                 summaryParts.push(arenaRes.summary);
             }
 
             spAfter = playerState.sp;
-            await syncAccountSnapshot(client, account, configs, playerState);
-            const finalSummary = summaryParts.join(" | ") || "Không có mục nào được chọn";
+            const endSync = await syncAccountSnapshot(client, account, configs, playerState, null, true);
+            const arenaCountNote = endSync.arenaStats ? ` | ĐT hôm nay: ${endSync.arenaStats.total_all}/20` : "";
+            const finalSummary = (summaryParts.join(" | ") || "Không có mục nào được chọn") + arenaCountNote;
             await supabase.insertRunLog({
                 account_id: account.id || null,
                 account_label: label,
@@ -114,12 +133,16 @@ async function runAccountSession(account, configs, sbCatalogMap, runOpts = {}) {
             return;
         }
 
-        // Chế độ Đánh 1 phát 3 Đấu Trường (Thường + Giới Hạn + Lôi Đài Kage)
-        if (runMode === "arena_all") {
-            const arenaRes = await runAutoArenaAll3(client, heros, configs.heroMap);
+        // Chế độ Đánh Đấu Trường riêng lẻ hoặc cả 3 (arena_all / arena_normal / arena_limited / arena_kage)
+        if (runMode === "arena_all" || runMode === "arena_normal" || runMode === "arena_limited" || runMode === "arena_kage") {
+            const modes = runMode === "arena_all"
+                ? ["normal", "limited", "kage"]
+                : [runMode.replace("arena_", "")];
+            const arenaRes = await runAutoArena(client, heros, configs.heroMap, modes);
             playerState = await client.fetchPlayerState();
             spAfter = playerState.sp;
-            await syncAccountSnapshot(client, account, configs, playerState);
+            const endSync = await syncAccountSnapshot(client, account, configs, playerState, null, true);
+            const arenaCountNote = endSync.arenaStats ? ` | Hôm nay: ${endSync.arenaStats.total_all}/20` : "";
             await supabase.insertRunLog({
                 account_id: account.id || null,
                 account_label: label,
@@ -130,9 +153,9 @@ async function runAccountSession(account, configs, sbCatalogMap, runOpts = {}) {
                 sp_after: spAfter,
                 collected: [],
                 status: "success",
-                summary: arenaRes.summary
+                summary: arenaRes.summary + arenaCountNote
             });
-            console.log(`\n=== HOÀN TẤT 3 ĐẤU TRƯỜNG CỦA [${label}]: ${arenaRes.summary} ===`);
+            console.log(`\n=== HOÀN TẤT ĐẤU TRƯỜNG CỦA [${label}]: ${arenaRes.summary}${arenaCountNote} ===`);
             return;
         }
 
@@ -141,7 +164,7 @@ async function runAccountSession(account, configs, sbCatalogMap, runOpts = {}) {
             const sweepOut = await runSweepTask(client, configs, playerState, runMode, ownedItems);
             playerState = sweepOut.playerState || playerState;
             spAfter = playerState.sp;
-            await syncAccountSnapshot(client, account, configs, playerState);
+            await syncAccountSnapshot(client, account, configs, playerState, null, true);
             await supabase.insertRunLog({
                 account_id: account.id || null,
                 account_label: label,
@@ -203,7 +226,7 @@ async function runAccountSession(account, configs, sbCatalogMap, runOpts = {}) {
 
         if (playerState.sp < MIN_SP_TO_CONTINUE) {
             console.log(`[DỪNG] Thể lực ban đầu quá thấp (${playerState.sp} < ${MIN_SP_TO_CONTINUE} SP). Kết thúc phiên của [${label}].`);
-            await syncAccountSnapshot(client, account, configs, playerState, spBuyStatus);
+            await syncAccountSnapshot(client, account, configs, playerState, spBuyStatus, true);
             await supabase.insertRunLog({
                 account_id: account.id || null,
                 account_label: label,
@@ -234,7 +257,7 @@ async function runAccountSession(account, configs, sbCatalogMap, runOpts = {}) {
         playerState = huntOut.playerState || playerState;
         spAfter = huntOut.spAfter;
 
-        await syncAccountSnapshot(client, account, configs, playerState);
+        await syncAccountSnapshot(client, account, configs, playerState, null, true);
 
         const collectedArr = Object.values(collectedMap);
         const fragSum = collectedArr.reduce((s, x) => s + x.gained, 0);

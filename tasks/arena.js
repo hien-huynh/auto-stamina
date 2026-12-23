@@ -371,8 +371,117 @@ function formatArenaItemNote(label, res) {
     return `${label}: bỏ qua (${res.reason || "lỗi"})`;
 }
 
-async function runAutoArenaAll3(client, heros, heroMap = null) {
-    console.log("\n[ARENA] Bắt đầu đánh 1 lượt cả 3 đấu trường (Thường / Giới Hạn / Lôi Đài Kage) - Ưu tiên đội hình Thủ...");
+function getVnDateKey() {
+    const vn = new Date(Date.now() + 7 * 60 * 60 * 1000);
+    const y = vn.getUTCFullYear();
+    const m = String(vn.getUTCMonth() + 1).padStart(2, "0");
+    const d = String(vn.getUTCDate()).padStart(2, "0");
+    return `${y}-${m}-${d}`;
+}
+
+// Đọc chính xác số trận đã đánh & số lượt còn lại hôm nay từ server game (kể cả khi người chơi tự vào game đánh tay)
+async function fetchArenaDailyStats(client) {
+    const stats = {
+        normal: { total: 0, cur: 0, limit: 5, bought: 0, remain: 0, ok: false },
+        limited: { total: 0, cur: 0, limit: 5, bought: 0, remain: 0, ok: false },
+        kage: { total: 0, cur: 0, limit: 5, bought: 0, remain: 0, ok: false },
+        total_all: 0,
+        date_vn: getVnDateKey(),
+        updated_at: new Date().toISOString()
+    };
+
+    try {
+        const [aRes, buyNormalRes] = await Promise.all([
+            client.postRpc("ArenaInfo", []),
+            client.postRpc("DailyGet", ["PLAYER_GOODS2_COUNT_ID_3001"])
+        ]);
+        if (aRes.ok && aRes.data) {
+            const cur = Number(aRes.data.fightCount) || 0;
+            const bought = (buyNormalRes.ok && buyNormalRes.data && buyNormalRes.data.value !== undefined)
+                ? (Number(buyNormalRes.data.value) || 0)
+                : 0;
+            const limit = 5;
+            stats.normal = {
+                total: bought * 5 + cur,
+                cur,
+                limit,
+                bought,
+                remain: Math.max(0, limit - cur),
+                ok: true
+            };
+        }
+    } catch (_e) {}
+
+    try {
+        const limRes = await client.postRpc("LimitedArenaInfo", []);
+        if (limRes.ok && limRes.data) {
+            const cur = Number(limRes.data.fightCount) || 0;
+            const limit = Number(limRes.data.dailyFights) || 5;
+            const bought = Number(limRes.data.buyCount) || 0;
+            stats.limited = {
+                total: cur,
+                cur,
+                limit,
+                bought,
+                remain: Math.max(0, limit - cur),
+                ok: true
+            };
+        }
+    } catch (_e) {}
+
+    try {
+        const [kRes, buyKageRes] = await Promise.all([
+            client.postRpc("DarkArenaInfo", []),
+            client.postRpc("DailyGet", ["PLAYER_GOODS2_COUNT_ID_12001"])
+        ]);
+        if (kRes.ok && kRes.data) {
+            const cur = Number(kRes.data.fightCount) || 0;
+            const bought = (buyKageRes.ok && buyKageRes.data && buyKageRes.data.value !== undefined)
+                ? (Number(buyKageRes.data.value) || 0)
+                : 0;
+            const limit = 5;
+            stats.kage = {
+                total: bought * 5 + cur,
+                cur,
+                limit,
+                bought,
+                remain: Math.max(0, limit - cur),
+                ok: true
+            };
+        }
+    } catch (_e) {}
+
+    stats.total_all = stats.normal.total + stats.limited.total + stats.kage.total;
+    return stats;
+}
+
+async function fetchNormalDefenseIdsOnly(client, heros) {
+    const ownedSet = buildOwnedHeroSet(heros);
+    try {
+        const infoRes = await client.postRpc("ArenaInfo", []);
+        if (!infoRes.ok || !infoRes.data) return [];
+        return parseHeroIdList(infoRes.data.rank && infoRes.data.rank.def_heros)
+            .filter((hid) => Boolean(ownedSet[hid]));
+    } catch (_e) {
+        return [];
+    }
+}
+
+async function runAutoArena(client, heros, heroMap = null, selectedModes = ["normal", "limited", "kage"]) {
+    const modeList = Array.isArray(selectedModes) && selectedModes.length > 0
+        ? selectedModes.map((m) => String(m).trim().toLowerCase())
+        : ["normal", "limited", "kage"];
+    const wantNormal = modeList.includes("normal");
+    const wantLimited = modeList.includes("limited");
+    const wantKage = modeList.includes("kage");
+
+    const modeNames = [
+        wantNormal ? "Thường" : null,
+        wantLimited ? "Giới Hạn" : null,
+        wantKage ? "Lôi Đài Kage" : null
+    ].filter(Boolean);
+
+    console.log(`\n[ARENA] Bắt đầu đánh Đấu Trường (${modeNames.join(" / ")}) - Ưu tiên đội hình Thủ...`);
     let serverSec = Math.floor(Date.now() / 1000);
     try {
         serverSec = await getServerSec(client);
@@ -388,31 +497,51 @@ async function runAutoArenaAll3(client, heros, heroMap = null) {
     };
 
     const results = [];
-    const rNormal = await runSafe("ARENA-THUONG", () => runNormalArenaOnce(client, heros, serverSec, heroMap));
-    results.push(rNormal);
-    const normalDefIds = (rNormal && Array.isArray(rNormal.normalDefIds)) ? rNormal.normalDefIds : [];
-    await sleep(randomDelayMs(600, 1200));
+    const detailParts = [];
+    let normalDefIds = [];
+    let ranAny = false;
 
-    const rLimited = await runSafe("ARENA-GIOIHAN", () => runLimitedArenaOnce(client, heros, serverSec, normalDefIds, heroMap));
-    results.push(rLimited);
-    await sleep(randomDelayMs(600, 1200));
+    if (wantNormal) {
+        const rNormal = await runSafe("ARENA-THUONG", () => runNormalArenaOnce(client, heros, serverSec, heroMap));
+        results.push(rNormal);
+        detailParts.push(formatArenaItemNote("Thường", rNormal));
+        normalDefIds = (rNormal && Array.isArray(rNormal.normalDefIds)) ? rNormal.normalDefIds : [];
+        ranAny = true;
+    } else if (wantLimited || wantKage) {
+        // Không đánh Đấu Trường Thường nhưng vẫn đọc đội hình Thủ Thường làm dự phòng cho Giới Hạn / Kage
+        normalDefIds = await fetchNormalDefenseIdsOnly(client, heros);
+    }
 
-    const rKage = await runSafe("ARENA-KAGE", () => runKageArenaOnce(client, heros, serverSec, normalDefIds, heroMap));
-    results.push(rKage);
+    if (wantLimited) {
+        if (ranAny) await sleep(randomDelayMs(600, 1200));
+        const rLimited = await runSafe("ARENA-GIOIHAN", () => runLimitedArenaOnce(client, heros, serverSec, normalDefIds, heroMap));
+        results.push(rLimited);
+        detailParts.push(formatArenaItemNote("Giới hạn", rLimited));
+        ranAny = true;
+    }
 
+    if (wantKage) {
+        if (ranAny) await sleep(randomDelayMs(600, 1200));
+        const rKage = await runSafe("ARENA-KAGE", () => runKageArenaOnce(client, heros, serverSec, normalDefIds, heroMap));
+        results.push(rKage);
+        detailParts.push(formatArenaItemNote("Kage", rKage));
+    }
+
+    const totalModes = results.length;
     const fought = results.filter((r) => r && r.ok).length;
     const wins = results.filter((r) => r && r.ok && r.win).length;
-    const detail = [
-        formatArenaItemNote("Thường", rNormal),
-        formatArenaItemNote("Giới hạn", rLimited),
-        formatArenaItemNote("Kage", rKage)
-    ].join(" | ");
-    const summary = `Đấu trường ${fought}/3 (Thắng ${wins}) — ${detail}`;
-    console.log(`[ARENA] Hoàn tất 3 đấu trường: ${summary}`);
-    return { fought, wins, results, summary };
+    const summary = `Đấu trường ${fought}/${totalModes} (Thắng ${wins}) — ${detailParts.join(" | ")}`;
+    console.log(`[ARENA] Hoàn tất: ${summary}`);
+    return { fought, wins, totalModes, results, summary };
+}
+
+async function runAutoArenaAll3(client, heros, heroMap = null) {
+    return runAutoArena(client, heros, heroMap, ["normal", "limited", "kage"]);
 }
 
 module.exports = {
     parseHeroIdList,
+    fetchArenaDailyStats,
+    runAutoArena,
     runAutoArenaAll3
 };

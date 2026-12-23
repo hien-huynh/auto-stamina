@@ -43,15 +43,28 @@ async function getAccountById(accountId) {
 
 async function updateAccountSnapshot(accountId, snapshot) {
     if (!hasConfig() || !accountId) return;
+    const body = {
+        ...snapshot,
+        last_checked_at: new Date().toISOString()
+    };
     try {
         await sbRequest(`game_accounts?id=eq.${encodeURIComponent(accountId)}`, {
             method: "PATCH",
-            body: {
-                ...snapshot,
-                last_checked_at: new Date().toISOString()
-            }
+            body
         });
     } catch (err) {
+        if (body.last_arena_stats !== undefined && String(err.message || "").includes("last_arena_stats")) {
+            const fallbackBody = { ...body };
+            delete fallbackBody.last_arena_stats;
+            try {
+                await sbRequest(`game_accounts?id=eq.${encodeURIComponent(accountId)}`, {
+                    method: "PATCH",
+                    body: fallbackBody
+                });
+                console.log(`[SB-WARN] Cột last_arena_stats chưa được tạo trên Supabase (đã lưu SP/KC thành công). Hãy chạy SQL ALTER TABLE để bật đếm Đấu Trường.`);
+                return;
+            } catch (_e2) {}
+        }
         console.log(`[SB-WARN] Không thể cập nhật snapshot SP cho account ${accountId}: ${err.message}`);
     }
 }
