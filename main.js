@@ -5,6 +5,18 @@ const { fetchArenaDailyStats, runAutoArena, runAutoArenaAll3 } = require("./task
 const { runHuntTargetsAndDefaults } = require("./tasks/huntFragments");
 const { SECTION_DELAY_MS, runSweepTask } = require("./tasks/sweepDaily");
 
+function formatArenaStatsNote(arenaStats, modes = ["normal", "limited", "kage"]) {
+    if (!arenaStats || !Array.isArray(modes) || modes.length === 0) return "";
+    const labels = { normal: "Thường", limited: "Giới hạn", kage: "Kage" };
+    const parts = [];
+    for (const m of modes) {
+        const key = String(m).trim().toLowerCase();
+        if (!labels[key] || !arenaStats[key]) continue;
+        parts.push(`${labels[key]} (${Number(arenaStats[key].total) || 0}/20)`);
+    }
+    return parts.length > 0 ? ` | ${parts.join(", ")}` : "";
+}
+
 async function syncAccountSnapshot(client, account, configs, playerState, spBuyStatus = null, includeArenaStats = false) {
     if (!supabase.hasConfig() || !account || !account.id) return { spBuyStatus, arenaStats: null };
     const status = spBuyStatus || await client.fetchSpBuyStatus(configs.spBuyTiers, playerState.vipLv);
@@ -115,7 +127,7 @@ async function runAccountSession(account, configs, sbCatalogMap, runOpts = {}) {
 
             spAfter = playerState.sp;
             const endSync = await syncAccountSnapshot(client, account, configs, playerState, null, true);
-            const arenaCountNote = endSync.arenaStats ? ` | ĐT hôm nay: ${endSync.arenaStats.total_all}/20` : "";
+            const arenaCountNote = formatArenaStatsNote(endSync.arenaStats, arenaModes);
             const finalSummary = (summaryParts.join(" | ") || "Không có mục nào được chọn") + arenaCountNote;
             await supabase.insertRunLog({
                 account_id: account.id || null,
@@ -142,7 +154,7 @@ async function runAccountSession(account, configs, sbCatalogMap, runOpts = {}) {
             playerState = await client.fetchPlayerState();
             spAfter = playerState.sp;
             const endSync = await syncAccountSnapshot(client, account, configs, playerState, null, true);
-            const arenaCountNote = endSync.arenaStats ? ` | Hôm nay: ${endSync.arenaStats.total_all}/20` : "";
+            const arenaCountNote = formatArenaStatsNote(endSync.arenaStats, modes);
             await supabase.insertRunLog({
                 account_id: account.id || null,
                 account_label: label,
@@ -226,7 +238,8 @@ async function runAccountSession(account, configs, sbCatalogMap, runOpts = {}) {
 
         if (playerState.sp < MIN_SP_TO_CONTINUE) {
             console.log(`[DỪNG] Thể lực ban đầu quá thấp (${playerState.sp} < ${MIN_SP_TO_CONTINUE} SP). Kết thúc phiên của [${label}].`);
-            await syncAccountSnapshot(client, account, configs, playerState, spBuyStatus, true);
+            const endSync = await syncAccountSnapshot(client, account, configs, playerState, spBuyStatus, true);
+            const arenaCountsNote = formatArenaStatsNote(endSync.arenaStats, ["normal", "limited", "kage"]);
             await supabase.insertRunLog({
                 account_id: account.id || null,
                 account_label: label,
@@ -237,7 +250,7 @@ async function runAccountSession(account, configs, sbCatalogMap, runOpts = {}) {
                 sp_after: playerState.sp,
                 collected: [],
                 status: "success",
-                summary: `Bỏ qua quét vì SP thấp (${playerState.sp} < ${MIN_SP_TO_CONTINUE})` + buySpNote + plunderNote + arenaNote
+                summary: `Bỏ qua quét vì SP thấp (${playerState.sp} < ${MIN_SP_TO_CONTINUE})` + buySpNote + plunderNote + arenaNote + arenaCountsNote
             });
             return;
         }
@@ -257,7 +270,8 @@ async function runAccountSession(account, configs, sbCatalogMap, runOpts = {}) {
         playerState = huntOut.playerState || playerState;
         spAfter = huntOut.spAfter;
 
-        await syncAccountSnapshot(client, account, configs, playerState, null, true);
+        const endSync = await syncAccountSnapshot(client, account, configs, playerState, null, true);
+        const arenaCountsNote = formatArenaStatsNote(endSync.arenaStats, ["normal", "limited", "kage"]);
 
         const collectedArr = Object.values(collectedMap);
         const fragSum = collectedArr.reduce((s, x) => s + x.gained, 0);
@@ -271,7 +285,7 @@ async function runAccountSession(account, configs, sbCatalogMap, runOpts = {}) {
             sp_after: spAfter,
             collected: collectedArr,
             status: "success",
-            summary: (fragSum > 0 ? `Thu thập ${fragSum} mảnh/thuật` : "Hoàn tất phiên (không có mảnh mới)") + buySpNote + plunderNote + arenaNote
+            summary: (fragSum > 0 ? `Thu thập ${fragSum} mảnh/thuật` : "Hoàn tất phiên (không có mảnh mới)") + buySpNote + plunderNote + arenaNote + arenaCountsNote
         });
         console.log(`\n=== HOÀN TẤT PHIÊN CỦA [${label}] ===`);
     } catch (err) {
