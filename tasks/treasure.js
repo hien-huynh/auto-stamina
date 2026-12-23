@@ -134,8 +134,8 @@ async function runAutoPlunderTreasureAt9AM(client, configs, { playerAttr, herosO
     const vnTime = getVietnamTimeInfo();
     const forceRun = process.env.FORCE_PLUNDER === "1";
 
-    if (vnTime.hour !== 9 && !forceRun) {
-        console.log(`[CUOP-CD] Giờ VN hiện tại: ${vnTime.formatted} (không phải khung 09:00-09:59) -> Bỏ qua cướp cứ điểm.`);
+    if (vnTime.hour !== 3 && !forceRun) {
+        console.log(`[CUOP-CD] Giờ VN hiện tại: ${vnTime.formatted} (không phải khung 03:00-03:59) -> Bỏ qua cướp cứ điểm.`);
         return { skipped: true, wins: 0, totalKC: 0, totalGold: 0 };
     }
 

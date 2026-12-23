@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       force_plunder:
-        description: 'Test cướp cứ điểm ngay (bỏ qua check 9h sáng VN)'
+        description: 'Test cướp cứ điểm ngay (bỏ qua check 3h sáng VN)'
         required: false
         type: boolean
         default: false

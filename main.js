@@ -38,7 +38,7 @@ async function runAccountSession(account, configs, sbCatalogMap) {
         // Chiếm cứ điểm Khai thác xương nếu đúng khung giờ VN (01:00-01:59 hoặc 05:00-05:30)
         await runAutoOccupyBoneTreasureIf1AM(client, heros, configs.heroMap);
 
-        // Cướp cứ điểm (>= 20 KC) nếu đúng khung giờ VN (09:00-09:59)
+        // Cướp cứ điểm (>= 20 KC) nếu đúng khung giờ VN (03:00-03:59)
         const plunderRes = await runAutoPlunderTreasureAt9AM(client, configs, {
             playerAttr: playerState.rawAttr,
             herosObj,
