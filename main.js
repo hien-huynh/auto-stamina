@@ -24,8 +24,13 @@ async function syncAccountSnapshot(client, account, configs, playerState, spBuyS
     }
     const status = spBuyStatus || await client.fetchSpBuyStatus(configs.spBuyTiers, playerState.vipLv);
     const goldStatus = prefetchedGoldStatus || await client.fetchGoldBuyStatus(configs.goldBuyTiers, playerState.vipLv);
+    const lvCfg = (configs && configs.levelMap && configs.levelMap[playerState.teamLv]) || null;
     const payload = {
         last_sp: playerState.sp,
+        last_sp_max: lvCfg ? lvCfg.initSp : 0,
+        last_team_lv: playerState.teamLv,
+        last_team_exp: Number(playerState.teamExp) || 0,
+        last_team_max_exp: lvCfg ? lvCfg.upgExp : 0,
         last_stone: playerState.stone,
         last_gold: playerState.gold,
         last_vip_lv: playerState.vipLv,

@@ -84,6 +84,18 @@ async function loadGameConfigs() {
         if (gv && gv.k) globalVarMap[String(gv.k)] = gv.v_string;
     }
 
+    const levelMap = Object.create(null);
+    for (const lv of (raw.level || [])) {
+        const l = Number(lv.level) || 0;
+        if (l > 0) {
+            levelMap[l] = {
+                level: l,
+                initSp: Number(lv.init_sp) || 0,
+                upgExp: Number(lv.upg_exp) || 0
+            };
+        }
+    }
+
     const spBuyTiers = (raw.goods2 || [])
         .filter((g) => Number(g.id) === 1001)
         .map((g) => ({
@@ -111,6 +123,7 @@ async function loadGameConfigs() {
         itemMap,
         chapterMap,
         globalVarMap,
+        levelMap,
         spBuyTiers,
         goldBuyTiers,
         rawText,
@@ -238,6 +251,7 @@ function createGameClient({ username, password, serverId = 0, nrb = DEFAULT_CLIE
         return {
             sp: Number(attr.sp) || 0,
             teamLv: Number(attr.team_lv) || 0,
+            teamExp: Number(attr.team_exp) || 0,
             gold: Number(attr.gold) || 0,
             stone: Number(attr.stone) || 0,
             vipLv: Number(attr.vip_lv) || 0,

@@ -47,7 +47,17 @@ async function updateAccountSnapshot(accountId, snapshot) {
         ...snapshot,
         last_checked_at: new Date().toISOString()
     };
-    const optionalCols = ["last_arena_stats", "last_gold", "last_gold_bought", "last_gold_max_buy", "last_daily_events"];
+    const optionalCols = [
+        "last_arena_stats",
+        "last_gold",
+        "last_gold_bought",
+        "last_gold_max_buy",
+        "last_daily_events",
+        "last_sp_max",
+        "last_team_lv",
+        "last_team_exp",
+        "last_team_max_exp"
+    ];
     let attemptBody = { ...body };
 
     for (let tries = 0; tries <= optionalCols.length; tries++) {
