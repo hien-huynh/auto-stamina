@@ -597,18 +597,29 @@ async function sweepTranhBa(client, playerState, ticketState, sweepCosts) {
     return { totalSweeps, totalBoxes, resetDone };
 }
 
-async function runSweepTask(client, configs, playerState, mode, ownedItems = null) {
+async function runSweepTask(client, configs, playerState, mode, ownedItems = null, selectedKeys = null) {
+    const customSet = Object.create(null);
+    if (Array.isArray(selectedKeys)) {
+        for (const k of selectedKeys) {
+            if (k) customSet[String(k).trim().toLowerCase()] = true;
+        }
+    }
+    const wantSanBat = mode === "sweep_all" || mode === "sweep_san_bat" || (mode === "sweep_custom" && Boolean(customSet.san_bat));
+    const wantThiLuyen = mode === "sweep_all" || mode === "sweep_thi_luyen" || (mode === "sweep_custom" && Boolean(customSet.thi_luyen));
+    const wantViThu = mode === "sweep_all" || mode === "sweep_vi_thu" || (mode === "sweep_custom" && Boolean(customSet.vi_thu));
+    const wantTranhBa = mode === "sweep_all" || mode === "sweep_tranh_ba" || (mode === "sweep_custom" && Boolean(customSet.tranh_ba));
+
     const sweepCosts = getSweepCosts(configs);
     const serverClock = await fetchServerClock(client);
     const ticketState = await createTicketTracker(client, ownedItems);
-    const needSpecial = mode === "sweep_all" || mode === "sweep_san_bat" || mode === "sweep_thi_luyen" || mode === "sweep_vi_thu";
+    const needSpecial = wantSanBat || wantThiLuyen || wantViThu;
     const starMap = needSpecial ? await initTownMapChapters(client) : Object.create(null);
 
     const { day, hour } = serverClock.getZoneDayAndHour();
     console.log(`[SWEEP] Khởi chạy mode=${mode} | Giờ Server: Thứ ${day === 7 ? "CN" : (day + 1)} (${hour}h) | Thẻ Càn Quét (ID ${sweepCosts.specialItemId}): ${ticketState.get(sweepCosts.specialItemId)} | Workflow người thật + Không dùng KC.`);
 
     const tasks = [];
-    if (mode === "sweep_all" || mode === "sweep_san_bat") {
+    if (wantSanBat) {
         tasks.push({
             name: "Rừng Săn Bắt",
             run: async () => {
@@ -617,7 +628,7 @@ async function runSweepTask(client, configs, playerState, mode, ownedItems = nul
             }
         });
     }
-    if (mode === "sweep_all" || mode === "sweep_thi_luyen") {
+    if (wantThiLuyen) {
         tasks.push({
             name: "Thí Luyện",
             run: async () => {
@@ -626,7 +637,7 @@ async function runSweepTask(client, configs, playerState, mode, ownedItems = nul
             }
         });
     }
-    if (mode === "sweep_all" || mode === "sweep_vi_thu") {
+    if (wantViThu) {
         tasks.push({
             name: "Vĩ Thú",
             run: async () => {
@@ -635,7 +646,7 @@ async function runSweepTask(client, configs, playerState, mode, ownedItems = nul
             }
         });
     }
-    if (mode === "sweep_all" || mode === "sweep_tranh_ba") {
+    if (wantTranhBa) {
         tasks.push({
             name: "Tranh Bá",
             run: async () => {
@@ -651,7 +662,7 @@ async function runSweepTask(client, configs, playerState, mode, ownedItems = nul
             console.log(`[SWEEP] Đã hết Thẻ Càn Quét -> Bỏ qua khu vực [${tasks[i].name}] và dừng mọi tác vụ.`);
             break;
         }
-        if (i > 0 && mode === "sweep_all") {
+        if (i > 0) {
             console.log(`[SWEEP] Nghỉ ${SECTION_DELAY_MS / 1000}s trước khi chuyển sang khu vực [${tasks[i].name}]...`);
             await sleep(SECTION_DELAY_MS);
         }

@@ -11,6 +11,7 @@ on:
           - normal
           - check_sp
           - buy_sp_only
+          - custom_tasks
           - arena_all
           - sweep_all
           - sweep_san_bat
@@ -33,6 +34,11 @@ on:
         required: false
         type: boolean
         default: false
+      sweep_tasks:
+        description: 'Danh sách mục cần chạy (san_bat,thi_luyen,vi_thu,tranh_ba,arena)'
+        required: false
+        type: string
+        default: ''
 
 jobs:
   check:
@@ -57,4 +63,5 @@ jobs:
           TARGET_ACCOUNT_ID: ${{ inputs.target_account_id || '' }}
           BUY_SP_COUNT: ${{ inputs.buy_sp_count || '0' }}
           FORCE_PLUNDER: ${{ inputs.force_plunder && '1' || '0' }}
+          SWEEP_TASKS: ${{ inputs.sweep_tasks || '' }}
         run: node main.js

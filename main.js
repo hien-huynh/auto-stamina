@@ -1,9 +1,9 @@
-const { MIN_SP_TO_CONTINUE, loadGameConfigs, createGameClient } = require("./core/gameClient");
+const { MIN_SP_TO_CONTINUE, sleep, loadGameConfigs, createGameClient } = require("./core/gameClient");
 const supabase = require("./core/supabaseClient");
 const { runAutoOccupyBoneTreasureIf1AM, runAutoPlunderTreasureAt9AM } = require("./tasks/treasure");
 const { runAutoArenaAll3 } = require("./tasks/arena");
 const { runHuntTargetsAndDefaults } = require("./tasks/huntFragments");
-const { runSweepTask } = require("./tasks/sweepDaily");
+const { SECTION_DELAY_MS, runSweepTask } = require("./tasks/sweepDaily");
 
 async function syncAccountSnapshot(client, account, configs, playerState, spBuyStatus = null) {
     if (!supabase.hasConfig() || !account || !account.id) return spBuyStatus;
@@ -64,6 +64,53 @@ async function runAccountSession(account, configs, sbCatalogMap, runOpts = {}) {
                 }
             }
             console.log(`[CHECK-ONLY] Hoàn tất kiểm tra [${label}]: ${playerState.sp} SP | ${spBuyStatus ? `${spBuyStatus.boughtToday}/${spBuyStatus.maxBuy}` : "?"} lượt mua SP | ${playerState.stone} KC.`);
+            return;
+        }
+
+        // Chế độ chạy các mục đã chọn từ tab Càn Quét (kết hợp tùy ý Rừng / Thí luyện / Vĩ thú / Tranh bá / 3 Đấu trường)
+        if (runMode === "custom_tasks") {
+            const rawKeys = String(runOpts.sweepTasks || "")
+                .split(",")
+                .map((s) => s.trim().toLowerCase())
+                .filter(Boolean);
+            const sweepKeys = rawKeys.filter((k) => ["san_bat", "thi_luyen", "vi_thu", "tranh_ba"].includes(k));
+            const wantArena = rawKeys.includes("arena");
+            const summaryParts = [];
+            let stoppedByNoTickets = false;
+
+            if (sweepKeys.length > 0) {
+                const sweepOut = await runSweepTask(client, configs, playerState, "sweep_custom", ownedItems, sweepKeys);
+                playerState = sweepOut.playerState || playerState;
+                stoppedByNoTickets = Boolean(sweepOut.outOfTickets);
+                summaryParts.push(sweepOut.summary);
+            }
+
+            if (wantArena && !stoppedByNoTickets) {
+                if (sweepKeys.length > 0) {
+                    console.log(`[CUSTOM-TASKS] Nghỉ ${SECTION_DELAY_MS / 1000}s trước khi chuyển sang 3 Đấu Trường...`);
+                    await sleep(SECTION_DELAY_MS);
+                }
+                const arenaRes = await runAutoArenaAll3(client, heros, configs.heroMap);
+                playerState = await client.fetchPlayerState();
+                summaryParts.push(arenaRes.summary);
+            }
+
+            spAfter = playerState.sp;
+            await syncAccountSnapshot(client, account, configs, playerState);
+            const finalSummary = summaryParts.join(" | ") || "Không có mục nào được chọn";
+            await supabase.insertRunLog({
+                account_id: account.id || null,
+                account_label: label,
+                server_id: serverId || null,
+                started_at: startedAt,
+                finished_at: new Date().toISOString(),
+                sp_before: spBefore,
+                sp_after: spAfter,
+                collected: [],
+                status: "success",
+                summary: finalSummary
+            });
+            console.log(`\n=== HOÀN TẤT MỤC ĐÃ CHỌN CỦA [${label}]: ${finalSummary} ===`);
             return;
         }
 
@@ -225,7 +272,8 @@ async function main() {
     const runOpts = {
         mode: (process.env.RUN_MODE || "normal").trim().toLowerCase(),
         targetAccountId: (process.env.TARGET_ACCOUNT_ID || "").trim(),
-        buySpCount: Math.max(0, Number(process.env.BUY_SP_COUNT) || 0)
+        buySpCount: Math.max(0, Number(process.env.BUY_SP_COUNT) || 0),
+        sweepTasks: (process.env.SWEEP_TASKS || "").trim().toLowerCase()
     };
 
     console.log("0. Đang tải ConfigData.json...");
