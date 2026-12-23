@@ -366,6 +366,7 @@ async function runKageArenaOnce(client, heros, serverSec, normalDefIds = [], her
 function formatArenaItemNote(label, res) {
     if (!res) return `${label}: lỗi`;
     if (res.ok) return `${label}: ${res.win ? "Thắng" : "Thua"}`;
+    if (res.reason === "DAILY_20_DONE") return `${label}: đủ 20/20`;
     if (res.reason === "IN_COOLDOWN") return `${label}: CD ${res.remainCd || "?"}s`;
     if (res.reason === "BUY_TURN_FAILED") return `${label}: hết lượt`;
     return `${label}: bỏ qua (${res.reason || "lỗi"})`;
@@ -483,8 +484,12 @@ async function runAutoArena(client, heros, heroMap = null, selectedModes = ["nor
 
     console.log(`\n[ARENA] Bắt đầu đánh Đấu Trường (${modeNames.join(" / ")}) - Ưu tiên đội hình Thủ...`);
     let serverSec = Math.floor(Date.now() / 1000);
+    let dailyStats = null;
     try {
-        serverSec = await getServerSec(client);
+        [serverSec, dailyStats] = await Promise.all([
+            getServerSec(client),
+            fetchArenaDailyStats(client)
+        ]);
     } catch (_e) {}
 
     const runSafe = async (label, fn) => {
@@ -496,35 +501,61 @@ async function runAutoArena(client, heros, heroMap = null, selectedModes = ["nor
         }
     };
 
+    const isModeMaxed20 = (modeKey) => Boolean(
+        dailyStats && dailyStats[modeKey] && dailyStats[modeKey].ok && Number(dailyStats[modeKey].total) >= 20
+    );
+
     const results = [];
     const detailParts = [];
     let normalDefIds = [];
     let ranAny = false;
 
     if (wantNormal) {
-        const rNormal = await runSafe("ARENA-THUONG", () => runNormalArenaOnce(client, heros, serverSec, heroMap));
-        results.push(rNormal);
-        detailParts.push(formatArenaItemNote("Thường", rNormal));
-        normalDefIds = (rNormal && Array.isArray(rNormal.normalDefIds)) ? rNormal.normalDefIds : [];
-        ranAny = true;
+        if (isModeMaxed20("normal")) {
+            console.log("[ARENA-THUONG] Đã đạt 20/20 trận hôm nay -> Bỏ qua.");
+            const rNormal = { mode: "normal", ok: false, reason: "DAILY_20_DONE" };
+            results.push(rNormal);
+            detailParts.push(formatArenaItemNote("Thường", rNormal));
+            normalDefIds = await fetchNormalDefenseIdsOnly(client, heros);
+        } else {
+            const rNormal = await runSafe("ARENA-THUONG", () => runNormalArenaOnce(client, heros, serverSec, heroMap));
+            results.push(rNormal);
+            detailParts.push(formatArenaItemNote("Thường", rNormal));
+            normalDefIds = (rNormal && Array.isArray(rNormal.normalDefIds)) ? rNormal.normalDefIds : [];
+            ranAny = true;
+        }
     } else if (wantLimited || wantKage) {
         // Không đánh Đấu Trường Thường nhưng vẫn đọc đội hình Thủ Thường làm dự phòng cho Giới Hạn / Kage
         normalDefIds = await fetchNormalDefenseIdsOnly(client, heros);
     }
 
     if (wantLimited) {
-        if (ranAny) await sleep(randomDelayMs(600, 1200));
-        const rLimited = await runSafe("ARENA-GIOIHAN", () => runLimitedArenaOnce(client, heros, serverSec, normalDefIds, heroMap));
-        results.push(rLimited);
-        detailParts.push(formatArenaItemNote("Giới hạn", rLimited));
-        ranAny = true;
+        if (isModeMaxed20("limited")) {
+            console.log("[ARENA-GIOIHAN] Đã đạt 20/20 trận hôm nay -> Bỏ qua.");
+            const rLimited = { mode: "limited", ok: false, reason: "DAILY_20_DONE" };
+            results.push(rLimited);
+            detailParts.push(formatArenaItemNote("Giới hạn", rLimited));
+        } else {
+            if (ranAny) await sleep(randomDelayMs(600, 1200));
+            const rLimited = await runSafe("ARENA-GIOIHAN", () => runLimitedArenaOnce(client, heros, serverSec, normalDefIds, heroMap));
+            results.push(rLimited);
+            detailParts.push(formatArenaItemNote("Giới hạn", rLimited));
+            ranAny = true;
+        }
     }
 
     if (wantKage) {
-        if (ranAny) await sleep(randomDelayMs(600, 1200));
-        const rKage = await runSafe("ARENA-KAGE", () => runKageArenaOnce(client, heros, serverSec, normalDefIds, heroMap));
-        results.push(rKage);
-        detailParts.push(formatArenaItemNote("Kage", rKage));
+        if (isModeMaxed20("kage")) {
+            console.log("[ARENA-KAGE] Đã đạt 20/20 trận hôm nay -> Bỏ qua.");
+            const rKage = { mode: "kage", ok: false, reason: "DAILY_20_DONE" };
+            results.push(rKage);
+            detailParts.push(formatArenaItemNote("Kage", rKage));
+        } else {
+            if (ranAny) await sleep(randomDelayMs(600, 1200));
+            const rKage = await runSafe("ARENA-KAGE", () => runKageArenaOnce(client, heros, serverSec, normalDefIds, heroMap));
+            results.push(rKage);
+            detailParts.push(formatArenaItemNote("Kage", rKage));
+        }
     }
 
     const totalModes = results.length;
