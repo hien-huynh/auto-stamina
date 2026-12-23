@@ -3,6 +3,25 @@ name: Auto stamina
 on:
   workflow_dispatch:
     inputs:
+      mode:
+        description: 'Chế độ chạy (normal / check_sp / buy_sp_only)'
+        required: false
+        type: choice
+        options:
+          - normal
+          - check_sp
+          - buy_sp_only
+        default: normal
+      target_account_id:
+        description: 'ID tài khoản cần chạy (để trống = chạy tất cả acc đang bật)'
+        required: false
+        type: string
+        default: ''
+      buy_sp_count:
+        description: 'Số lượt mua thêm Thể Lực trước khi quét'
+        required: false
+        type: string
+        default: '0'
       force_plunder:
         description: 'Test cướp cứ điểm ngay (bỏ qua check 3h sáng VN)'
         required: false
@@ -28,5 +47,8 @@ jobs:
           GAME_SERVER_URL: ${{ secrets.GAME_SERVER_URL }}
           GAME_USER: ${{ secrets.GAME_USER }}
           GAME_PASS: ${{ secrets.GAME_PASS }}
+          RUN_MODE: ${{ inputs.mode || 'normal' }}
+          TARGET_ACCOUNT_ID: ${{ inputs.target_account_id || '' }}
+          BUY_SP_COUNT: ${{ inputs.buy_sp_count || '0' }}
           FORCE_PLUNDER: ${{ inputs.force_plunder && '1' || '0' }}
         run: node main.js

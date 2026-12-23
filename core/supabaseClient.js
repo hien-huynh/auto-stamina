@@ -35,6 +35,27 @@ async function getActiveAccounts() {
     return Array.isArray(rows) ? rows : [];
 }
 
+async function getAccountById(accountId) {
+    if (!accountId) return null;
+    const rows = await sbRequest(`game_accounts?id=eq.${encodeURIComponent(accountId)}&select=*`);
+    return (Array.isArray(rows) && rows[0]) ? rows[0] : null;
+}
+
+async function updateAccountSnapshot(accountId, snapshot) {
+    if (!hasConfig() || !accountId) return;
+    try {
+        await sbRequest(`game_accounts?id=eq.${encodeURIComponent(accountId)}`, {
+            method: "PATCH",
+            body: {
+                ...snapshot,
+                last_checked_at: new Date().toISOString()
+            }
+        });
+    } catch (err) {
+        console.log(`[SB-WARN] Không thể cập nhật snapshot SP cho account ${accountId}: ${err.message}`);
+    }
+}
+
 async function getFragmentCatalogMap() {
     const rows = await sbRequest("fragment_catalog?select=*");
     const map = Object.create(null);
@@ -81,6 +102,8 @@ async function insertRunLog(payload) {
 module.exports = {
     hasConfig,
     getActiveAccounts,
+    getAccountById,
+    updateAccountSnapshot,
     getFragmentCatalogMap,
     getHuntTargets,
     getDefaultFragments,

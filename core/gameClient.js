@@ -84,6 +84,16 @@ async function loadGameConfigs() {
         if (gv && gv.k) globalVarMap[String(gv.k)] = gv.v_string;
     }
 
+    const spBuyTiers = (raw.goods2 || [])
+        .filter((g) => Number(g.id) === 1001)
+        .map((g) => ({
+            buyCount: Number(g.buy_count) || 0,
+            sp: Number(g.value) || 0,
+            price: Number(g.price) || 0,
+            needVipLv: Number(g.need_vip_lv) || 0
+        }))
+        .sort((a, b) => a.buyCount - b.buyCount);
+
     return {
         heroMap,
         heroQualityMap,
@@ -91,6 +101,7 @@ async function loadGameConfigs() {
         itemMap,
         chapterMap,
         globalVarMap,
+        spBuyTiers,
         rawText,
         clientNrb,
         gameBundleUrl,
@@ -280,13 +291,64 @@ function createGameClient({ username, password, serverId = 0, nrb = DEFAULT_CLIE
         };
     }
 
+    async function fetchSpBuyStatus(spBuyTiers = [], vipLv = 0) {
+        const res = await postRpc("DailyGet", ["PLAYER_GOODS2_COUNT_ID_1001"]);
+        const boughtToday = (res.ok && res.data && res.data.value !== undefined) ? (Number(res.data.value) || 0) : 0;
+        const maxBuy = spBuyTiers.filter((t) => t.needVipLv <= Number(vipLv || 0)).length || 5;
+        return { boughtToday, maxBuy };
+    }
+
+    async function buyStaminaTimes(requestedCount, spBuyTiers = [], playerState) {
+        const count = Math.max(0, Number(requestedCount) || 0);
+        if (count <= 0) return { bought: 0, totalSpAdded: 0, totalKcSpent: 0, spBuyStatus: null };
+
+        let status = await fetchSpBuyStatus(spBuyTiers, playerState.vipLv);
+        let bought = 0;
+        let totalSpAdded = 0;
+        let totalKcSpent = 0;
+
+        for (let i = 1; i <= count; i++) {
+            const nextTierNum = status.boughtToday + 1;
+            const tier = spBuyTiers.find((t) => t.buyCount === nextTierNum);
+            if (!tier || status.boughtToday >= status.maxBuy) {
+                console.log(`[BUY-SP] Đã đạt giới hạn lượt mua SP trong ngày (${status.boughtToday}/${status.maxBuy}).`);
+                break;
+            }
+            if (playerState.stone < tier.price) {
+                console.log(`[BUY-SP] Không đủ Kim Cương mua lượt #${nextTierNum} (có ${playerState.stone} KC, cần ${tier.price} KC).`);
+                break;
+            }
+
+            const bRes = await postRpc("BuyGoods2", [1001]);
+            if (!bRes.ok) {
+                console.log(`[BUY-SP] Lỗi BuyGoods2(1001) tại lượt #${nextTierNum}: ${bRes.error || "lỗi"}`);
+                break;
+            }
+
+            bought++;
+            totalSpAdded += tier.sp;
+            totalKcSpent += tier.price;
+            status.boughtToday++;
+            playerState.sp += tier.sp;
+            playerState.stone = Math.max(0, playerState.stone - tier.price);
+            console.log(`[BUY-SP] Mua thành công lượt #${nextTierNum}/${status.maxBuy}: +${tier.sp} SP (-${tier.price} KC) | SP hiện tại ~${playerState.sp}`);
+            await sleep(400);
+        }
+
+        const freshPlayer = await fetchPlayerState();
+        const freshStatus = await fetchSpBuyStatus(spBuyTiers, freshPlayer.vipLv);
+        return { bought, totalSpAdded, totalKcSpent, playerState: freshPlayer, spBuyStatus: freshStatus };
+    }
+
     return {
         rpcUrl,
         postRpc,
         login,
         fetchPlayerState,
         checkStaminaAndDecide,
-        fetchHerosAndBag
+        fetchHerosAndBag,
+        fetchSpBuyStatus,
+        buyStaminaTimes
     };
 }
 

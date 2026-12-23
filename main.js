@@ -4,10 +4,25 @@ const { runAutoOccupyBoneTreasureIf1AM, runAutoPlunderTreasureAt9AM } = require(
 const { runAutoArenaAll3 } = require("./tasks/arena");
 const { runHuntTargetsAndDefaults } = require("./tasks/huntFragments");
 
-async function runAccountSession(account, configs, sbCatalogMap) {
+async function syncAccountSnapshot(client, account, configs, playerState, spBuyStatus = null) {
+    if (!supabase.hasConfig() || !account || !account.id) return spBuyStatus;
+    const status = spBuyStatus || await client.fetchSpBuyStatus(configs.spBuyTiers, playerState.vipLv);
+    await supabase.updateAccountSnapshot(account.id, {
+        last_sp: playerState.sp,
+        last_stone: playerState.stone,
+        last_vip_lv: playerState.vipLv,
+        last_sp_bought: status.boughtToday,
+        last_sp_max_buy: status.maxBuy
+    });
+    return status;
+}
+
+async function runAccountSession(account, configs, sbCatalogMap, runOpts = {}) {
     const label = account.label || account.game_user || "Standalone";
     const serverId = Number(account.server_id) || 0;
     const startedAt = new Date().toISOString();
+    const runMode = String(runOpts.mode || "normal").trim().toLowerCase();
+    const buySpCount = Math.max(0, Number(runOpts.buySpCount) || 0);
 
     const client = createGameClient({
         username: account.game_user,
@@ -17,7 +32,7 @@ async function runAccountSession(account, configs, sbCatalogMap) {
     });
 
     console.log(`\n==================================================`);
-    console.log(`[ACCOUNT] ${label} (${account.game_user}) | Server: ${serverId || "default"}`);
+    console.log(`[ACCOUNT] ${label} (${account.game_user}) | Server: ${serverId || "default"} | Mode: ${runMode}${buySpCount > 0 ? ` | BuySP: ${buySpCount}` : ""}`);
     console.log(`==================================================`);
 
     let spBefore = null;
@@ -33,7 +48,50 @@ async function runAccountSession(account, configs, sbCatalogMap) {
         spAfter = playerState.sp;
 
         const { heros, lineupCsv, ownedItems, ownedEquips, herosObj, bagData } = await client.fetchHerosAndBag();
-        console.log(`   -> Team Lv.${playerState.teamLv} | SP: ${playerState.sp} | Số Ninja: ${heros.length} | Đội hình quét: [${lineupCsv}]`);
+        let spBuyStatus = await syncAccountSnapshot(client, account, configs, playerState);
+        console.log(`   -> Team Lv.${playerState.teamLv} | VIP.${playerState.vipLv} | SP: ${playerState.sp} | Lượt mua SP: ${spBuyStatus ? `${spBuyStatus.boughtToday}/${spBuyStatus.maxBuy}` : "?"} | KC: ${playerState.stone}`);
+
+        // Chế độ chỉ Kiểm tra SP + đồng bộ số mảnh hiện có trong túi lên Website
+        if (runMode === "check_sp") {
+            if (supabase.hasConfig() && account.id) {
+                const targetList = await supabase.getHuntTargets(account.id);
+                for (const t of targetList) {
+                    const realOwned = ownedItems[Number(t.fragment_id)] || 0;
+                    if (realOwned !== Number(t.current_qty)) {
+                        await supabase.updateTargetQty(t.id, realOwned);
+                    }
+                }
+            }
+            console.log(`[CHECK-ONLY] Hoàn tất kiểm tra [${label}]: ${playerState.sp} SP | ${spBuyStatus ? `${spBuyStatus.boughtToday}/${spBuyStatus.maxBuy}` : "?"} lượt mua SP | ${playerState.stone} KC.`);
+            return;
+        }
+
+        // Mua thêm Thể Lực nếu được yêu cầu từ Website
+        let buySpNote = "";
+        if (buySpCount > 0) {
+            const buyRes = await client.buyStaminaTimes(buySpCount, configs.spBuyTiers, playerState);
+            if (buyRes.playerState) playerState = buyRes.playerState;
+            spAfter = playerState.sp;
+            if (buyRes.spBuyStatus) spBuyStatus = buyRes.spBuyStatus;
+            await syncAccountSnapshot(client, account, configs, playerState, spBuyStatus);
+            buySpNote = ` | Mua SP: ${buyRes.bought} lượt (+${buyRes.totalSpAdded} SP, -${buyRes.totalKcSpent} KC)`;
+
+            if (runMode === "buy_sp_only") {
+                await supabase.insertRunLog({
+                    account_id: account.id || null,
+                    account_label: label,
+                    server_id: serverId || null,
+                    started_at: startedAt,
+                    finished_at: new Date().toISOString(),
+                    sp_before: spBefore,
+                    sp_after: playerState.sp,
+                    collected: [],
+                    status: "success",
+                    summary: `Chỉ mua Thể Lực:${buySpNote.replace(" | ", " ")}`
+                });
+                return;
+            }
+        }
 
         // Chiếm cứ điểm Khai thác xương nếu đúng khung giờ VN (01:00-01:59 hoặc 05:00-05:30)
         await runAutoOccupyBoneTreasureIf1AM(client, heros, configs.heroMap);
@@ -53,6 +111,7 @@ async function runAccountSession(account, configs, sbCatalogMap) {
 
         if (playerState.sp < MIN_SP_TO_CONTINUE) {
             console.log(`[DỪNG] Thể lực ban đầu quá thấp (${playerState.sp} < ${MIN_SP_TO_CONTINUE} SP). Kết thúc phiên của [${label}].`);
+            await syncAccountSnapshot(client, account, configs, playerState, spBuyStatus);
             await supabase.insertRunLog({
                 account_id: account.id || null,
                 account_label: label,
@@ -60,10 +119,10 @@ async function runAccountSession(account, configs, sbCatalogMap) {
                 started_at: startedAt,
                 finished_at: new Date().toISOString(),
                 sp_before: spBefore,
-                sp_after: spBefore,
+                sp_after: playerState.sp,
                 collected: [],
                 status: "success",
-                summary: `Bỏ qua quét vì SP thấp (${spBefore} < ${MIN_SP_TO_CONTINUE})` + plunderNote + arenaNote
+                summary: `Bỏ qua quét vì SP thấp (${playerState.sp} < ${MIN_SP_TO_CONTINUE})` + buySpNote + plunderNote + arenaNote
             });
             return;
         }
@@ -80,7 +139,10 @@ async function runAccountSession(account, configs, sbCatalogMap) {
             ownedEquips,
             collectedMap
         });
+        playerState = huntOut.playerState || playerState;
         spAfter = huntOut.spAfter;
+
+        await syncAccountSnapshot(client, account, configs, playerState);
 
         const collectedArr = Object.values(collectedMap);
         const fragSum = collectedArr.reduce((s, x) => s + x.gained, 0);
@@ -94,7 +156,7 @@ async function runAccountSession(account, configs, sbCatalogMap) {
             sp_after: spAfter,
             collected: collectedArr,
             status: "success",
-            summary: (fragSum > 0 ? `Thu thập ${fragSum} mảnh/thuật` : "Hoàn tất phiên (không có mảnh mới)") + plunderNote + arenaNote
+            summary: (fragSum > 0 ? `Thu thập ${fragSum} mảnh/thuật` : "Hoàn tất phiên (không có mảnh mới)") + buySpNote + plunderNote + arenaNote
         });
         console.log(`\n=== HOÀN TẤT PHIÊN CỦA [${label}] ===`);
     } catch (err) {
@@ -115,16 +177,30 @@ async function runAccountSession(account, configs, sbCatalogMap) {
 }
 
 async function main() {
+    const runOpts = {
+        mode: (process.env.RUN_MODE || "normal").trim().toLowerCase(),
+        targetAccountId: (process.env.TARGET_ACCOUNT_ID || "").trim(),
+        buySpCount: Math.max(0, Number(process.env.BUY_SP_COUNT) || 0)
+    };
+
     console.log("0. Đang tải ConfigData.json...");
     const configs = await loadGameConfigs();
 
     if (supabase.hasConfig()) {
         console.log("   -> Chế độ Supabase: Đang lấy danh sách tài khoản & danh mục mảnh...");
-        const [activeAccounts, sbCatalogMap] = await Promise.all([
-            supabase.getActiveAccounts(),
-            supabase.getFragmentCatalogMap()
-        ]);
+        const sbCatalogMap = await supabase.getFragmentCatalogMap();
 
+        if (runOpts.targetAccountId) {
+            const oneAcc = await supabase.getAccountById(runOpts.targetAccountId);
+            if (!oneAcc) {
+                throw new Error(`Không tìm thấy tài khoản ID=${runOpts.targetAccountId} trên Supabase.`);
+            }
+            console.log(`[SB] Chạy đích danh tài khoản [${oneAcc.label}] (Mode=${runOpts.mode}, BuySP=${runOpts.buySpCount})...`);
+            await runAccountSession(oneAcc, configs, sbCatalogMap, runOpts);
+            return;
+        }
+
+        const activeAccounts = await supabase.getActiveAccounts();
         if (activeAccounts.length === 0) {
             console.log("[SB] Không có tài khoản nào đang bật (is_active = true). Kết thúc.");
             return;
@@ -132,7 +208,7 @@ async function main() {
 
         console.log(`[SB] Tìm thấy ${activeAccounts.length} tài khoản đang bật -> Chạy tuần tự...`);
         for (const acc of activeAccounts) {
-            await runAccountSession(acc, configs, sbCatalogMap);
+            await runAccountSession(acc, configs, sbCatalogMap, runOpts);
         }
         return;
     }
@@ -148,7 +224,7 @@ async function main() {
         game_user: user,
         game_pass: pass,
         server_id: null
-    }, configs, Object.create(null));
+    }, configs, Object.create(null), runOpts);
 }
 
 main().catch((err) => {
