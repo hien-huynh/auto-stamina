@@ -1,45 +1,34 @@
 const { sleep } = require("../core/gameClient");
 
-const SWEEP_ACTION_DELAY_MS = 1000;   // 1s giữa mỗi lần càn quét
-const SECTION_DELAY_MS = 3000;        // 3s giữa các khu vực khi Càn Quét Tất Cả
+const SWEEP_ACTION_DELAY_MS = 1000;    // 1s giữa mỗi lần càn quét
+const SECTION_DELAY_MS = 3000;         // 3s giữa các khu vực khi Càn Quét Tất Cả
+const UI_CLICK_DELAY_MS = 350;         // Nhịp chuyển popup UI tự nhiên
+const BOX_CLICK_DELAY_MS = 700;        // Nhịp bấm mở từng rương Tranh Bá
 const DEFAULT_SWEEP_TICKET_ID = 40010; // Thẻ Càn Quét (ConfigData.json)
 
 const SAN_BAT_GROUPS = [
-    { name: "Vũ Chi Cốc", stages: [55039, 55038, 55037, 55036, 55035, 55034, 55033, 55032, 55031] },
-    { name: "Rừng Khủng Bố", stages: [55049, 55048, 55047, 55046, 55045, 55044, 55043, 55042, 55041] }
+    { name: "Làng Mưa", prefix: 5503, firstStageId: 55031, stages: [55039, 55038, 55037, 55036, 55035, 55034, 55033, 55032, 55031] },
+    { name: "Rừng Săn Bắt", prefix: 5504, firstStageId: 55041, stages: [55049, 55048, 55047, 55046, 55045, 55044, 55043, 55042, 55041] }
 ];
 
 const THI_LUYEN_GROUPS = [
-    { name: "Thác Chân Thật", stages: [55009, 55008, 55007, 55006, 55005, 55004, 55003, 55002, 55001] },
-    { name: "Thần Điện Cóc", stages: [55019, 55018, 55017, 55016, 55015, 55014, 55013, 55012, 55011] },
-    { name: "Đội Nữ Ninja", stages: [55029, 55028, 55027, 55026, 55025, 55024, 55023, 55022, 55021] }
+    { name: "Thác Chân Thật", prefix: 5500, firstStageId: 55001, stages: [55009, 55008, 55007, 55006, 55005, 55004, 55003, 55002, 55001] },
+    { name: "Điện Cóc Thần", prefix: 5501, firstStageId: 55011, stages: [55019, 55018, 55017, 55016, 55015, 55014, 55013, 55012, 55011] },
+    { name: "Con Đường Nữ Ninja", prefix: 5502, firstStageId: 55021, stages: [55029, 55028, 55027, 55026, 55025, 55024, 55023, 55022, 55021] }
 ];
 
+// Đúng 5 Vĩ Thú hiện có trong UI BeastMain & ConfigData.json (Nhất Vĩ -> Ngũ Vĩ)
 const VI_THU_GROUPS = [
-    "Nhất Vĩ", "Nhị Vĩ", "Tam Vĩ", "Tứ Vĩ", "Ngũ Vĩ", "Lục Vĩ", "Thất Vĩ", "Bát Vĩ", "Cửu Vĩ"
+    "Nhất Vĩ", "Nhị Vĩ", "Tam Vĩ", "Tứ Vĩ", "Ngũ Vĩ"
 ].map((name, idx) => {
     const base = 55050 + idx * 10;
-    return { name, stages: [7, 6, 5, 4, 3, 2, 1].map((t) => base + t) };
+    return {
+        name,
+        prefix: Math.floor(base / 10),
+        firstStageId: base + 1,
+        stages: [7, 6, 5, 4, 3, 2, 1].map((t) => base + t)
+    };
 });
-
-function isZoneExhaustedError(errMsg) {
-    const low = String(errMsg || "").toLowerCase();
-    return (
-        low.includes("hết lượt") ||
-        low.includes("lượt khiêu chiến") ||
-        low.includes("số lần") ||
-        low.includes("không mở") ||
-        low.includes("chưa mở ngày") ||
-        low.includes("thời gian") ||
-        low.includes("làm lạnh") ||
-        low.includes("cd") ||
-        low.includes("thể lực") ||
-        low.includes("sp") ||
-        low.includes("thẻ") ||
-        low.includes("vé") ||
-        low.includes("kim cương")
-    );
-}
 
 function getSweepCosts(configs) {
     const gv = (configs && configs.globalVarMap) || {};
@@ -49,6 +38,59 @@ function getSweepCosts(configs) {
         ninjaItemId: Number(gv.SWEEP_NINJA_COST_ITEM_ID) || DEFAULT_SWEEP_TICKET_ID,
         ninjaItemCost: Math.max(1, Number(gv.SWEEP_NINJA_COST_ITEM_NUM) || 1)
     };
+}
+
+// Đồng bộ đồng hồ server giống hệt Game.startHeartBeat -> Time([]) & Cache.getServerTimeByZone()
+async function fetchServerClock(client) {
+    const localAnchorMs = Date.now();
+    let baseServerSec = Math.floor(localAnchorMs / 1000);
+    let offsetSec = 7 * 3600; // Mặc định UTC+7 (VN) nếu thiếu trường offset
+
+    const tRes = await client.postRpc("Time", []);
+    if (tRes.ok && tRes.data) {
+        if (Number(tRes.data.time) > 0) baseServerSec = Number(tRes.data.time);
+        if (tRes.data.offset !== undefined && tRes.data.offset !== null && Number(tRes.data.offset) !== 0) {
+            offsetSec = Number(tRes.data.offset);
+        } else {
+            offsetSec = 28800; // Khớp mặc định Cache.setServerTime trong game.js (e.offset ? e.offset : 28800)
+        }
+    }
+
+    return {
+        offsetSec,
+        nowSec() {
+            const elapsedSec = Math.floor((Date.now() - localAnchorMs) / 1000);
+            return baseServerSec + Math.max(0, elapsedSec);
+        },
+        getZoneDayAndHour() {
+            const shifted = new Date((this.nowSec() + this.offsetSec) * 1000);
+            let day = shifted.getUTCDay(); // 0=CN, 1=T2..6=T7
+            if (day === 0) day = 7;
+            const hour = shifted.getUTCHours();
+            return { day, hour };
+        }
+    };
+}
+
+// Kiểm tra lịch mở cổng theo đúng công thức TrainMainLayer / TrialsMainLayer / BeastItemRender (mốc reset 05:00 sáng)
+function isZoneOpenToday(openWeekdayStr, serverClock, hasOpenInEvent) {
+    if (hasOpenInEvent) return true;
+    const raw = String(openWeekdayStr || "").trim();
+    if (!raw) return false;
+
+    const { day, hour } = serverClock.getZoneDayAndHour();
+    const parts = raw.split("/");
+    for (let i = 0; i < parts.length; i++) {
+        let openDay = parseInt(parts[i], 10);
+        if (Number.isNaN(openDay)) continue;
+        if (openDay + 1 === 8 && hour < 5) {
+            openDay = 0;
+        }
+        if ((day === openDay && hour >= 5) || (day === openDay + 1 && hour < 5)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 async function createTicketTracker(client, ownedItems = null) {
@@ -102,7 +144,9 @@ async function createTicketTracker(client, ownedItems = null) {
     };
 }
 
-async function fetchSpecialChapterStars(client) {
+// Khớp chuỗi khởi tạo vào Làng: BagInfo -> GetSecrets([]) -> ChapterInfo([])
+async function initTownMapChapters(client) {
+    await client.postRpc("GetSecrets", []);
     const starMap = Object.create(null);
     const cRes = await client.postRpc("ChapterInfo", []);
     if (!cRes.ok || !cRes.data || !cRes.data.chapters) return starMap;
@@ -119,108 +163,205 @@ async function fetchSpecialChapterStars(client) {
     return starMap;
 }
 
-async function sweepSpecialGroups({ client, configs, playerState, starMap, ticketState, sweepCosts, tag, diffCode, groups }) {
+// Đồng bộ thanh SP sau khi MopupView nhận kết quả càn quét
+async function syncSpBarAfterMopup(client, playerState, fallbackCost = 0) {
+    const spRes = await client.postRpc("SpInfo", []);
+    if (spRes.ok && spRes.data && spRes.data.sp !== undefined) {
+        playerState.sp = Number(spRes.data.sp) || 0;
+    } else if (fallbackCost > 0) {
+        playerState.sp = Math.max(0, playerState.sp - fallbackCost);
+    }
+}
+
+// Mô phỏng mở màn hình TrainChooseView (gửi tuần tự DailyInfo -> GetChapterPerDayCountMulti, tính lượt còn & CD)
+async function loadTrainChooseViewState(client, playerState, serverClock, firstChapterCfg, prefix, diffCode) {
+    const dRes = await client.postRpc("DailyInfo", []);
+    if (!dRes.ok || !dRes.data) {
+        return { ok: false, error: dRes.error || "Lỗi DailyInfo" };
+    }
+
+    const dailyCount = dRes.data.dailyCount || {};
+    const usedCount = Number(dailyCount[`CHAPTER_DIFFICULT_${prefix}`]) || 0;
+    const justTime = Number(dailyCount[`SPECIAL_CHAPTER_TIME_${prefix}`]) || 0;
+
+    const mRes = await client.postRpc("GetChapterPerDayCountMulti", [diffCode]);
+    if (!mRes.ok) {
+        return { ok: false, error: mRes.error || "Lỗi GetChapterPerDayCountMulti" };
+    }
+    const multiple = ((mRes.data && mRes.data.multi !== undefined) ? (Number(mRes.data.multi) || 0) : 0) + 1;
+
+    // Công thức chính xác trong TrainChooseView.init_bg (VIP >= 4 được +1 lượt cho Rừng diff=5)
+    const basePerDay = Number(firstChapterCfg.per_day_count) || 0;
+    const perDayWithVip = (playerState.vipLv >= 4 && diffCode === 5)
+        ? (basePerDay + 1)
+        : basePerDay;
+    const remainTurns = Math.max(0, perDayWithVip * multiple - usedCount);
+
+    // VIP < 11 bị giới hạn cd_time (600s = 10 phút) giữa 2 lượt; VIP >= 11 không có CD
+    let remainCdSec = 0;
+    if (playerState.vipLv < 11 && remainTurns > 0 && justTime > 0) {
+        const cdTime = Number(firstChapterCfg.cd_time) || 0;
+        const elapsed = serverClock.nowSec() - justTime;
+        if (elapsed < cdTime) {
+            remainCdSec = Math.ceil(cdTime - elapsed);
+        }
+    }
+
+    return {
+        ok: true,
+        usedCount,
+        multiple,
+        remainTurns,
+        remainCdSec
+    };
+}
+
+// Mô phỏng bấm chọn ải để mở popup FightGoView (gửi tuần tự ChapterCountInfo -> GetChapterPerDayCountMulti)
+async function openFightGoView(client, stageId, diffCode) {
+    const cRes = await client.postRpc("ChapterCountInfo", [stageId, diffCode]);
+    if (!cRes.ok) return { ok: false, error: cRes.error || "Lỗi ChapterCountInfo" };
+
+    const mRes = await client.postRpc("GetChapterPerDayCountMulti", [diffCode]);
+    if (!mRes.ok) return { ok: false, error: mRes.error || "Lỗi GetChapterPerDayCountMulti" };
+
+    return {
+        ok: true,
+        todayCount: (cRes.data && Number(cRes.data.todayCount)) || 0,
+        resetCount: (cRes.data && Number(cRes.data.resetCount)) || 0,
+        multiple: ((mRes.data && mRes.data.multi !== undefined) ? (Number(mRes.data.multi) || 0) : 0) + 1
+    };
+}
+
+async function sweepSpecialGroups({ client, configs, playerState, starMap, serverClock, ticketState, sweepCosts, tag, diffCode, groups }) {
     const { chapterMap } = configs;
     const { specialItemId, specialItemCost } = sweepCosts;
     let totalSweeps = 0;
 
     if (ticketState.outOfTickets) return { totalSweeps: 0 };
 
-    console.log(`\n[${tag}] Bắt đầu Càn Quét (SweepSpecial, diff=${diffCode}) từ ải cao xuống thấp | Thẻ hiện có: ${ticketState.get(specialItemId)} (tốn ${specialItemCost}/lần)...`);
-
-    if (!ticketState.hasEnough(specialItemId, specialItemCost)) {
-        ticketState.markOutOfTickets(tag, specialItemId, specialItemCost);
-        return { totalSweeps: 0 };
-    }
+    // BƯỚC 1 (Người thật): Bấm mở icon Khu Vực (TrainMainLayer / TrialsMainLayer / BeastMain)
+    console.log(`\n[${tag}] Mở giao diện khu vực (diff=${diffCode}) -> Kiểm tra sự kiện & lịch mở cổng...`);
+    const evRes = await client.postRpc("HasSepcialChapterOpenInEvent", [diffCode]);
+    const hasOpenInEvent = Boolean(evRes.ok && evRes.data && evRes.data.hasOpenInEvent);
+    await sleep(UI_CLICK_DELAY_MS);
 
     for (const grp of groups) {
         if (ticketState.outOfTickets) break;
 
-        const validStages = grp.stages.filter((stId) => Boolean(chapterMap[stId]));
-        if (validStages.length === 0) continue;
+        const firstCh = chapterMap[grp.firstStageId];
+        if (!firstCh) continue;
 
-        // Ưu tiên danh sách ải đã có 3 sao từ cao xuống thấp; nếu ChapterInfo không trả về thì dò từ cao xuống thấp theo cấp độ
-        const threeStarStages = validStages.filter((stId) => (starMap[stId] || 0) >= 3);
-        const candidates = threeStarStages.length > 0
-            ? threeStarStages
-            : validStages.filter((stId) => playerState.teamLv >= (Number(chapterMap[stId].lv_limit) || 1));
-
-        if (candidates.length === 0) {
-            console.log(`[${tag}] ${grp.name}: Chưa có ải nào đủ điều kiện càn quét -> Bỏ qua.`);
+        // Kiểm tra cổng có mở hôm nay không (cổng xám đóng thì người thật không bấm vào được)
+        if (!isZoneOpenToday(firstCh.open_weekday, serverClock, hasOpenInEvent)) {
+            console.log(`[${tag}] ${grp.name}: Hôm nay cổng đóng (lịch mở: ${firstCh.open_weekday}) -> Bỏ qua.`);
             continue;
         }
 
-        let zoneSweeps = 0;
-        let lockedStageFound = false;
+        // BƯỚC 2 (Người thật): Bấm vào cổng đang mở -> Mở TrainChooseView (DailyInfo -> GetChapterPerDayCountMulti)
+        let chooseState = await loadTrainChooseViewState(client, playerState, serverClock, firstCh, grp.prefix, diffCode);
+        if (!chooseState.ok) {
+            console.log(`[${tag}] ${grp.name}: Không tải được thông tin cổng (${chooseState.error}) -> Bỏ qua.`);
+            continue;
+        }
 
-        for (const stId of candidates) {
-            if (ticketState.outOfTickets) break;
+        if (chooseState.remainTurns <= 0) {
+            console.log(`[${tag}] ${grp.name}: Hết lượt trong ngày (0 lượt còn lại) -> Đóng cổng.`);
+            await sleep(UI_CLICK_DELAY_MS);
+            continue;
+        }
 
+        if (chooseState.remainCdSec > 0) {
+            console.log(`[${tag}] ${grp.name}: Còn ${chooseState.remainTurns} lượt nhưng đang hồi chiêu ${chooseState.remainCdSec}s (VIP ${playerState.vipLv} < 11) -> Đóng cổng.`);
+            await sleep(UI_CLICK_DELAY_MS);
+            continue;
+        }
+
+        // Tìm ngay ải cao nhất đủ cấp (teamLv >= lv_limit) & đã đạt 3 sao (star >= 3) để hiện nút Càn Quét
+        const sweepableStages = grp.stages.filter((stId) => {
             const ch = chapterMap[stId];
+            if (!ch) return false;
             const reqLv = Number(ch.lv_limit) || 1;
-            const spCost = Number(ch.cost_sp) || 0;
+            const stars = Number(starMap[stId]) || 0;
+            return playerState.teamLv >= reqLv && stars >= 3;
+        });
 
-            if (playerState.teamLv < reqLv) continue;
+        if (sweepableStages.length === 0) {
+            console.log(`[${tag}] ${grp.name}: Chưa có ải nào đủ cấp & đạt 3 sao để hiện nút Càn Quét -> Đóng cổng.`);
+            await sleep(UI_CLICK_DELAY_MS);
+            continue;
+        }
+
+        const targetStageId = sweepableStages[0];
+        const targetCh = chapterMap[targetStageId];
+        const spCost = Number(targetCh.cost_sp) || 0;
+        let zoneSweeps = 0;
+
+        console.log(`[${tag}] Vào [${grp.name}] -> Còn ${chooseState.remainTurns} lượt -> Chọn ải 3★ cao nhất: ${targetStageId} (${targetCh.name})...`);
+        await sleep(UI_CLICK_DELAY_MS);
+
+        // Lặp thao tác người thật: Mở popup ải (FightGoView) -> Kiểm tra Thẻ & SP -> Bấm Càn Quét (MopupView) -> SpInfo + DailyInfo
+        let guard = 0;
+        while (chooseState.remainTurns > 0 && chooseState.remainCdSec <= 0 && guard < 20) {
+            guard++;
+
+            // BƯỚC 3 (Người thật): Bấm vào ải cao nhất -> Mở FightGoView (ChapterCountInfo -> GetChapterPerDayCountMulti)
+            const fgRes = await openFightGoView(client, targetStageId, diffCode);
+            if (!fgRes.ok) {
+                console.log(`[${tag}] ${grp.name}: Lỗi mở bảng ải ${targetStageId} (${fgRes.error}) -> Dừng cổng.`);
+                break;
+            }
+
+            // Kiểm tra điều kiện ngay trên FightGoView trước khi bấm nút Càn Quét (giống hệt client)
             if (spCost > 0 && playerState.sp < spCost) {
-                console.log(`[${tag}] ${grp.name} (ải ${stId}): Không đủ thể lực (${playerState.sp}/${spCost}) -> Dừng khu vực.`);
+                console.log(`[${tag}] ${grp.name} (ải ${targetStageId}): Không đủ Thể Lực (${playerState.sp}/${spCost} SP) -> Đóng bảng ải.`);
+                break;
+            }
+            if (!ticketState.hasEnough(specialItemId, specialItemCost)) {
+                ticketState.markOutOfTickets(tag, specialItemId, specialItemCost);
                 break;
             }
 
-            // Thử càn quét ải cao nhất này; nếu thành công thì càn quét lặp lại đến khi hết lượt hoặc hết Thẻ Càn Quét
-            let guard = 0;
-            while (guard < 20) {
-                guard++;
-                if (!ticketState.hasEnough(specialItemId, specialItemCost)) {
-                    ticketState.markOutOfTickets(tag, specialItemId, specialItemCost);
-                    lockedStageFound = true;
-                    break;
-                }
-                if (spCost > 0 && playerState.sp < spCost) {
-                    console.log(`[${tag}] ${grp.name} (ải ${stId}): Hết thể lực (${playerState.sp}/${spCost}) -> Dừng.`);
-                    lockedStageFound = true;
-                    break;
-                }
+            await sleep(UI_CLICK_DELAY_MS);
 
-                const sRes = await client.postRpc("SweepSpecial", [stId, diffCode, 1]);
-                if (sRes.ok) {
-                    lockedStageFound = true;
-                    zoneSweeps++;
-                    totalSweeps++;
-                    ticketState.consume(specialItemId, specialItemCost);
-                    if (spCost > 0) playerState.sp = Math.max(0, playerState.sp - spCost);
-                    console.log(`[${tag}] Càn quét thành công ${grp.name} - ải ${stId} (${ch.name}) | Lần #${zoneSweeps} | Thẻ còn: ${ticketState.get(specialItemId)} | SP còn ~${playerState.sp}`);
-                    await sleep(SWEEP_ACTION_DELAY_MS);
-                    continue;
-                }
-
-                const errMsg = sRes.error || "lỗi";
-                if (zoneSweeps > 0) {
-                    console.log(`[${tag}] ${grp.name} (ải ${stId}) dừng càn quét sau ${zoneSweeps} lần: ${errMsg}`);
-                    lockedStageFound = true;
-                } else if (isZoneExhaustedError(errMsg)) {
-                    console.log(`[${tag}] ${grp.name} (ải ${stId}) không thể càn quét (${errMsg}) -> Chuyển khu vực tiếp theo.`);
-                    lockedStageFound = true;
-                } else {
-                    console.log(`[${tag}] ${grp.name} ải ${stId} chưa càn quét được (${errMsg}) -> Thử ải thấp hơn...`);
-                    await sleep(SWEEP_ACTION_DELAY_MS);
-                }
+            // BƯỚC 4 (Người thật): Bấm nút Càn Quét -> Mở MopupView -> Gửi SweepSpecial([stageId, diffCode, 1])
+            const sRes = await client.postRpc("SweepSpecial", [targetStageId, diffCode, 1]);
+            if (!sRes.ok) {
+                console.log(`[${tag}] ${grp.name} (ải ${targetStageId}): Dừng càn quét (${sRes.error || "lỗi"}).`);
                 break;
             }
 
-            if (lockedStageFound) break;
+            zoneSweeps++;
+            totalSweeps++;
+            ticketState.consume(specialItemId, specialItemCost);
+
+            // BƯỚC 5 (Tự động của Client sau MopupView): Gửi SpInfo([]) & đóng FightGoView làm mới TrainChooseView (DailyInfo -> GetChapterPerDayCountMulti)
+            await syncSpBarAfterMopup(client, playerState, spCost);
+            chooseState = await loadTrainChooseViewState(client, playerState, serverClock, firstCh, grp.prefix, diffCode);
+
+            console.log(`[${tag}] Càn quét thành công ${grp.name} - ải ${targetStageId} (${targetCh.name}) | Lần #${zoneSweeps} | Lượt còn: ${chooseState.ok ? chooseState.remainTurns : "?"} | Thẻ còn: ${ticketState.get(specialItemId)} | SP: ${playerState.sp}`);
+
+            // Delay 1s giữa mỗi lần càn quét theo yêu cầu
+            await sleep(SWEEP_ACTION_DELAY_MS);
+
+            if (!chooseState.ok) break;
+            if (chooseState.remainTurns > 0 && chooseState.remainCdSec > 0) {
+                console.log(`[${tag}] ${grp.name}: Vào hồi chiêu ${chooseState.remainCdSec}s sau lần quét (VIP ${playerState.vipLv} < 11) -> Dừng cổng.`);
+                break;
+            }
         }
     }
 
-    console.log(`[${tag}] Hoàn tất: Tổng ${totalSweeps} lần càn quét | Thẻ còn: ${ticketState.get(specialItemId)}.`);
+    console.log(`[${tag}] Hoàn tất khu vực: Tổng ${totalSweeps} lần càn quét | Thẻ còn: ${ticketState.get(specialItemId)}.`);
     return { totalSweeps };
 }
 
-async function sweepSanBat(client, configs, playerState, starMap, ticketState, sweepCosts) {
+async function sweepSanBat(client, configs, playerState, starMap, serverClock, ticketState, sweepCosts) {
     return sweepSpecialGroups({
         client,
         configs,
         playerState,
         starMap,
+        serverClock,
         ticketState,
         sweepCosts,
         tag: "SWEEP-SAN-BAT",
@@ -229,12 +370,13 @@ async function sweepSanBat(client, configs, playerState, starMap, ticketState, s
     });
 }
 
-async function sweepThiLuyen(client, configs, playerState, starMap, ticketState, sweepCosts) {
+async function sweepThiLuyen(client, configs, playerState, starMap, serverClock, ticketState, sweepCosts) {
     return sweepSpecialGroups({
         client,
         configs,
         playerState,
         starMap,
+        serverClock,
         ticketState,
         sweepCosts,
         tag: "SWEEP-THI-LUYEN",
@@ -243,12 +385,13 @@ async function sweepThiLuyen(client, configs, playerState, starMap, ticketState,
     });
 }
 
-async function sweepViThu(client, configs, playerState, starMap, ticketState, sweepCosts) {
+async function sweepViThu(client, configs, playerState, starMap, serverClock, ticketState, sweepCosts) {
     return sweepSpecialGroups({
         client,
         configs,
         playerState,
         starMap,
+        serverClock,
         ticketState,
         sweepCosts,
         tag: "SWEEP-VI-THU",
@@ -257,7 +400,7 @@ async function sweepViThu(client, configs, playerState, starMap, ticketState, sw
     });
 }
 
-async function sweepTranhBa(client, ticketState, sweepCosts) {
+async function sweepTranhBa(client, playerState, ticketState, sweepCosts) {
     const TAG = "SWEEP-TRANH-BA";
     const { ninjaItemId, ninjaItemCost } = sweepCosts;
 
@@ -265,34 +408,60 @@ async function sweepTranhBa(client, ticketState, sweepCosts) {
         return { totalSweeps: 0, totalBoxes: 0, resetDone: false };
     }
 
-    console.log(`\n[${TAG}] Bắt đầu kiểm tra & Càn Quét Nhẫn Giới Tranh Bá (SweepNinja) | Thẻ hiện có: ${ticketState.get(ninjaItemId)} (tốn ${ninjaItemCost}/lần)...`);
+    console.log(`\n[${TAG}] Mở giao diện Nhẫn Giới Tranh Bá (DailyGet -> NinjaFightInfo) | Thẻ hiện có: ${ticketState.get(ninjaItemId)} (tốn ${ninjaItemCost}/lần)...`);
 
     let totalSweeps = 0;
     let totalBoxes = 0;
     let resetDone = false;
 
-    async function fetchNinjaState() {
-        const [nfRes, dgRes] = await Promise.all([
-            client.postRpc("NinjaFightInfo", []),
-            client.postRpc("DailyGet", ["NINJA_FIGHT_RESET_COUNT"])
-        ]);
-        if (!nfRes.ok || !nfRes.data) {
-            return { ok: false, error: nfRes.error || "Lỗi NinjaFightInfo" };
-        }
-        const nf = nfRes.data.ninjaFight || null;
-        const waves = Array.isArray(nfRes.data.fightWaves) ? nfRes.data.fightWaves : [];
-        const resetUsed = (dgRes.ok && dgRes.data && dgRes.data.value !== undefined)
-            ? (Number(dgRes.data.value) || 0)
-            : 1;
-        const remainReset = Math.max(0, 1 - resetUsed);
+    function parseNinjaFightData(data, remainReset) {
+        const nf = data.ninjaFight || null;
+        const waves = Array.isArray(data.fightWaves) ? data.fightWaves : [];
         return {
             ok: true,
             ninjaFight: nf,
             difficult: nf ? (Number(nf.difficult) || 1) : 1,
-            hasPass3: Number(nfRes.data.hasPass3) || 0,
+            hasPass3: Number(data.hasPass3) || 0,
             waves,
             remainReset
         };
+    }
+
+    // Đúng thứ tự tuần tự của ExpeditionMainLayer: DailyGet(["NINJA_FIGHT_RESET_COUNT"]) -> NinjaFightInfo([])
+    async function enterExpeditionMain() {
+        const dgRes = await client.postRpc("DailyGet", ["NINJA_FIGHT_RESET_COUNT"]);
+        const resetUsed = (dgRes.ok && dgRes.data && dgRes.data.value !== undefined)
+            ? (Number(dgRes.data.value) || 0)
+            : 1;
+        const remainReset = Math.max(0, 1 - resetUsed);
+
+        const nfRes = await client.postRpc("NinjaFightInfo", []);
+        if (!nfRes.ok || !nfRes.data) {
+            return { ok: false, error: nfRes.error || "Lỗi NinjaFightInfo", remainReset };
+        }
+
+        // Lần đầu tiên tài khoản vào Tranh Bá (ninjaFight == null) -> client tự gọi toReset(1): ResetNinjaFight([1]) -> NinjaFightInfo([])
+        if (nfRes.data.ninjaFight == null) {
+            const rst1 = await client.postRpc("ResetNinjaFight", [1]);
+            if (!rst1.ok) {
+                return { ok: false, error: rst1.error || "Lỗi khởi tạo Tranh Bá lần đầu", remainReset };
+            }
+            const nfAfter = await client.postRpc("NinjaFightInfo", []);
+            if (!nfAfter.ok || !nfAfter.data) {
+                return { ok: false, error: nfAfter.error || "Lỗi NinjaFightInfo sau khởi tạo", remainReset };
+            }
+            return parseNinjaFightData(nfAfter.data, remainReset);
+        }
+
+        return parseNinjaFightData(nfRes.data, remainReset);
+    }
+
+    async function refreshNinjaFightInfo(remainReset) {
+        const nfRes = await client.postRpc("NinjaFightInfo", []);
+        if (!nfRes.ok || !nfRes.data) {
+            return { ok: false, error: nfRes.error || "Lỗi NinjaFightInfo", remainReset };
+        }
+        return parseNinjaFightData(nfRes.data, remainReset);
     }
 
     async function openAllPendingBoxes(waves, roundLabel) {
@@ -305,54 +474,47 @@ async function sweepTranhBa(client, ticketState, sweepCosts) {
                 if (bRes.ok) {
                     opened++;
                     totalBoxes++;
-                    console.log(`[${TAG}] [${roundLabel}] Đã nhận thưởng rương tầng ${waveNum}/15!`);
+                    console.log(`[${TAG}] [${roundLabel}] Đã bấm mở rương thưởng tầng ${waveNum}/15!`);
                 } else {
                     console.log(`[${TAG}] [${roundLabel}] Lỗi mở rương tầng ${waveNum}: ${bRes.error || "lỗi"}`);
                 }
-                await sleep(350);
+                await sleep(BOX_CLICK_DELAY_MS);
             }
         }
         return opened;
     }
 
-    async function sweepOneRound(roundLabel) {
+    async function sweepOneRound(roundLabel, initialState) {
+        let st = initialState;
+
         for (let step = 1; step <= 20; step++) {
-            const st = await fetchNinjaState();
-            if (!st.ok) {
-                console.log(`[${TAG}] [${roundLabel}] Không đọc được trạng thái: ${st.error}`);
+            if (!st || !st.ok) {
+                console.log(`[${TAG}] [${roundLabel}] Không đọc được trạng thái: ${st ? st.error : "lỗi"}`);
                 return { completed: false, state: st };
             }
 
-            // Nếu tài khoản chưa khởi tạo vòng nào -> kiểm tra còn thẻ trước rồi mới khởi tạo độ khó Khó (3)
-            if (!st.ninjaFight) {
-                if (!ticketState.hasEnough(ninjaItemId, ninjaItemCost)) {
-                    ticketState.markOutOfTickets(TAG, ninjaItemId, ninjaItemCost);
-                    return { completed: false, state: st };
-                }
-                console.log(`[${TAG}] [${roundLabel}] Chưa có vòng Tranh Bá -> Tạo mới ở độ khó Khó (3)...`);
-                const initRes = await client.postRpc("ResetNinjaFight", [3]);
-                if (!initRes.ok) {
-                    await client.postRpc("ResetNinjaFight", [1]);
-                }
-                await sleep(500);
-                continue;
-            }
-
-            // 1. Mở hết các rương đang chờ nhận thưởng (miễn phí, không tốn thẻ)
+            // 1. Mở hết các rương đã thắng nhưng chưa nhận thưởng (miễn phí, không tốn thẻ)
             const opened = await openAllPendingBoxes(st.waves, roundLabel);
+            if (opened > 0) {
+                st = await refreshNinjaFightInfo(st.remainReset);
+                if (!st.ok) return { completed: false, state: st };
+            }
 
             // 2. Kiểm tra đã max 15/15 ải chưa
             const isMaxWaves = st.waves.length >= 15 && st.waves.every((w) => Number(w.is_win) === 1);
             if (isMaxWaves) {
-                if (opened > 0) {
-                    const postSt = await fetchNinjaState();
-                    if (postSt.ok) await openAllPendingBoxes(postSt.waves, roundLabel);
-                }
+                await openAllPendingBoxes(st.waves, roundLabel);
                 console.log(`[${TAG}] [${roundLabel}] Đã hoàn tất 15/15 ải & nhận hết thưởng!`);
                 return { completed: true, state: st };
             }
 
-            // 3. Kiểm tra tuyệt đối Thẻ Càn Quét trước khi gọi SweepNinja để KHÔNG trừ Kim Cương
+            // 3. Kiểm tra nút Càn Quét có thực sự hiển thị trên giao diện không (chỉ hiện khi difficult == 3 && hasPass3 == 1)
+            if (st.difficult !== 3 || st.hasPass3 !== 1) {
+                console.log(`[${TAG}] [${roundLabel}] Giao diện không có nút Càn Quét (độ khó hiện tại=${st.difficult}, hasPass3=${st.hasPass3} - cần độ khó Khó & đã phá đảo Khó) -> Dừng để không gọi hàm tắt.`);
+                return { completed: false, state: st };
+            }
+
+            // 4. Kiểm tra tuyệt đối Thẻ Càn Quét trước khi bấm Càn Quét để KHÔNG trừ Kim Cương
             if (!ticketState.hasEnough(ninjaItemId, ninjaItemCost)) {
                 await ticketState.refreshFromBag();
                 if (!ticketState.hasEnough(ninjaItemId, ninjaItemCost)) {
@@ -361,7 +523,9 @@ async function sweepTranhBa(client, ticketState, sweepCosts) {
                 }
             }
 
-            // 4. Chưa max ải & còn đủ Thẻ -> Gọi SweepNinja để càn quét
+            await sleep(UI_CLICK_DELAY_MS);
+
+            // 5. Bấm nút Càn Quét (toSweep -> MopupView(0, 0, 1, 2)): gửi SweepNinja([]) -> SpInfo([]) -> NinjaFightInfo([])
             const sRes = await client.postRpc("SweepNinja", []);
             if (!sRes.ok) {
                 console.log(`[${TAG}] [${roundLabel}] SweepNinja dừng: ${sRes.error || "không thể càn quét thêm"}`);
@@ -370,37 +534,62 @@ async function sweepTranhBa(client, ticketState, sweepCosts) {
 
             totalSweeps++;
             ticketState.consume(ninjaItemId, ninjaItemCost);
-            console.log(`[${TAG}] [${roundLabel}] Càn quét SweepNinja thành công (lần #${totalSweeps}) | Thẻ còn: ${ticketState.get(ninjaItemId)} -> Kiểm tra & nhận thưởng...`);
+
+            // Chuỗi đồng bộ tự động của MopupView & ExpeditionMainLayer ngay sau SweepNinja
+            await syncSpBarAfterMopup(client, playerState, 0);
+            st = await refreshNinjaFightInfo(st.remainReset);
+
+            console.log(`[${TAG}] [${roundLabel}] Càn quét SweepNinja thành công (lần #${totalSweeps}) | Thẻ còn: ${ticketState.get(ninjaItemId)} -> Kiểm tra & mở rương...`);
             await sleep(SWEEP_ACTION_DELAY_MS);
         }
-        return { completed: false, state: null };
+
+        return { completed: false, state: st };
     }
 
-    // Vòng 1: Quét & nhận thưởng hết vòng hiện tại
-    const round1 = await sweepOneRound("Vòng 1");
+    // BƯỚC 1: Mở giao diện Tranh Bá & xử lý Vòng 1
+    const initSt = await enterExpeditionMain();
+    if (!initSt.ok) {
+        console.log(`[${TAG}] Không thể mở Nhẫn Giới Tranh Bá: ${initSt.error}`);
+        return { totalSweeps: 0, totalBoxes: 0, resetDone: false };
+    }
+    await sleep(UI_CLICK_DELAY_MS);
 
-    // Nếu đã max ải và chưa hết thẻ -> kiểm tra lượt làm mới; nếu còn thì Reset độ khó Khó (3) rồi quét tiếp Vòng 2
+    const round1 = await sweepOneRound("Vòng 1", initSt);
+
+    // BƯỚC 2: Nếu đã max 15/15 ải & chưa hết thẻ -> kiểm tra lượt làm mới, mở bảng ExpeditionAgainView (GetNinjaPassData) rồi chọn Khó (3)
     if (round1.completed && !ticketState.outOfTickets) {
-        const mid = await fetchNinjaState();
-        if (mid.ok && mid.remainReset > 0) {
+        const afterR1 = await enterExpeditionMain();
+        if (afterR1.ok && afterR1.remainReset > 0) {
             if (!ticketState.hasEnough(ninjaItemId, ninjaItemCost)) {
                 await ticketState.refreshFromBag();
             }
             if (!ticketState.hasEnough(ninjaItemId, ninjaItemCost)) {
                 ticketState.markOutOfTickets(TAG, ninjaItemId, ninjaItemCost);
             } else {
-                console.log(`[${TAG}] Đã max 15/15 ải & còn ${mid.remainReset} lượt làm mới -> ResetNinjaFight([3]) (Độ khó: Khó)...`);
-                const rstRes = await client.postRpc("ResetNinjaFight", [3]);
-                if (rstRes.ok) {
-                    resetDone = true;
-                    await sleep(SWEEP_ACTION_DELAY_MS);
-                    await sweepOneRound("Vòng 2 (Khó)");
+                // Mở bảng chọn độ khó ExpeditionAgainView -> gửi GetNinjaPassData([]) như người thật
+                console.log(`[${TAG}] Bấm "Bắt đầu lại" (còn ${afterR1.remainReset} lượt) -> Mở bảng chọn độ khó (GetNinjaPassData)...`);
+                const passRes = await client.postRpc("GetNinjaPassData", []);
+                const passData = (passRes.ok && passRes.data) ? passRes.data : null;
+                const unlockedHard = !passData || (Number(passData[1]) !== 0 && Number(passData[2]) !== 0);
+
+                if (!unlockedHard) {
+                    console.log(`[${TAG}] Tài khoản chưa mở khóa độ khó Khó trong GetNinjaPassData -> Bỏ qua làm mới.`);
                 } else {
-                    console.log(`[${TAG}] Không thể làm mới Tranh Bá ở độ khó Khó (3): ${rstRes.error || "lỗi"}`);
+                    await sleep(UI_CLICK_DELAY_MS);
+                    console.log(`[${TAG}] Chọn độ khó: Khó (3) -> ResetNinjaFight([3]) -> NinjaFightInfo([])...`);
+                    const rstRes = await client.postRpc("ResetNinjaFight", [3]);
+                    if (rstRes.ok) {
+                        resetDone = true;
+                        const round2Init = await refreshNinjaFightInfo(Math.max(0, afterR1.remainReset - 1));
+                        await sleep(SWEEP_ACTION_DELAY_MS);
+                        await sweepOneRound("Vòng 2 (Khó)", round2Init);
+                    } else {
+                        console.log(`[${TAG}] Không thể làm mới Tranh Bá ở độ khó Khó (3): ${rstRes.error || "lỗi"}`);
+                    }
                 }
             }
         } else {
-            console.log(`[${TAG}] Đã hết lượt làm mới Tranh Bá trong ngày (remainReset=${mid.ok ? mid.remainReset : 0}).`);
+            console.log(`[${TAG}] Đã hết lượt làm mới Tranh Bá trong ngày (remainReset=${afterR1.ok ? afterR1.remainReset : 0}).`);
         }
     }
 
@@ -410,18 +599,20 @@ async function sweepTranhBa(client, ticketState, sweepCosts) {
 
 async function runSweepTask(client, configs, playerState, mode, ownedItems = null) {
     const sweepCosts = getSweepCosts(configs);
+    const serverClock = await fetchServerClock(client);
     const ticketState = await createTicketTracker(client, ownedItems);
     const needSpecial = mode === "sweep_all" || mode === "sweep_san_bat" || mode === "sweep_thi_luyen" || mode === "sweep_vi_thu";
-    const starMap = needSpecial ? await fetchSpecialChapterStars(client) : Object.create(null);
+    const starMap = needSpecial ? await initTownMapChapters(client) : Object.create(null);
 
-    console.log(`[SWEEP] Khởi chạy mode=${mode} | Thẻ Càn Quét hiện có (ID ${sweepCosts.specialItemId}): ${ticketState.get(sweepCosts.specialItemId)} | Chế độ an toàn: TUYỆT ĐỐI KHÔNG DÙNG KC.`);
+    const { day, hour } = serverClock.getZoneDayAndHour();
+    console.log(`[SWEEP] Khởi chạy mode=${mode} | Giờ Server: Thứ ${day === 7 ? "CN" : (day + 1)} (${hour}h) | Thẻ Càn Quét (ID ${sweepCosts.specialItemId}): ${ticketState.get(sweepCosts.specialItemId)} | Workflow người thật + Không dùng KC.`);
 
     const tasks = [];
     if (mode === "sweep_all" || mode === "sweep_san_bat") {
         tasks.push({
             name: "Rừng Săn Bắt",
             run: async () => {
-                const r = await sweepSanBat(client, configs, playerState, starMap, ticketState, sweepCosts);
+                const r = await sweepSanBat(client, configs, playerState, starMap, serverClock, ticketState, sweepCosts);
                 return `Rừng: ${r.totalSweeps}`;
             }
         });
@@ -430,7 +621,7 @@ async function runSweepTask(client, configs, playerState, mode, ownedItems = nul
         tasks.push({
             name: "Thí Luyện",
             run: async () => {
-                const r = await sweepThiLuyen(client, configs, playerState, starMap, ticketState, sweepCosts);
+                const r = await sweepThiLuyen(client, configs, playerState, starMap, serverClock, ticketState, sweepCosts);
                 return `Thí luyện: ${r.totalSweeps}`;
             }
         });
@@ -439,7 +630,7 @@ async function runSweepTask(client, configs, playerState, mode, ownedItems = nul
         tasks.push({
             name: "Vĩ Thú",
             run: async () => {
-                const r = await sweepViThu(client, configs, playerState, starMap, ticketState, sweepCosts);
+                const r = await sweepViThu(client, configs, playerState, starMap, serverClock, ticketState, sweepCosts);
                 return `Vĩ thú: ${r.totalSweeps}`;
             }
         });
@@ -448,7 +639,7 @@ async function runSweepTask(client, configs, playerState, mode, ownedItems = nul
         tasks.push({
             name: "Tranh Bá",
             run: async () => {
-                const r = await sweepTranhBa(client, ticketState, sweepCosts);
+                const r = await sweepTranhBa(client, playerState, ticketState, sweepCosts);
                 return `Tranh bá: ${r.totalSweeps} quét/${r.totalBoxes} rương${r.resetDone ? " (+Reset Khó)" : ""}`;
             }
         });
