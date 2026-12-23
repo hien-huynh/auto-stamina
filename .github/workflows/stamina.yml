@@ -11,6 +11,8 @@ on:
           - normal
           - check_sp
           - buy_sp_only
+          - buy_gold
+          - claim_daily
           - custom_tasks
           - arena_all
           - arena_normal
@@ -32,6 +34,16 @@ on:
         required: false
         type: string
         default: '0'
+      buy_gold_count:
+        description: 'Số lượt mua Vàng (mode=buy_gold)'
+        required: false
+        type: string
+        default: '0'
+      daily_event_ids:
+        description: 'Danh sách ID mốc Phúc Lợi Ngày cần nhận (để trống = nhận tất cả)'
+        required: false
+        type: string
+        default: ''
       force_plunder:
         description: 'Test cướp cứ điểm ngay (bỏ qua check 3h sáng VN)'
         required: false
@@ -65,6 +77,8 @@ jobs:
           RUN_MODE: ${{ inputs.mode || 'normal' }}
           TARGET_ACCOUNT_ID: ${{ inputs.target_account_id || '' }}
           BUY_SP_COUNT: ${{ inputs.buy_sp_count || '0' }}
+          BUY_GOLD_COUNT: ${{ inputs.buy_gold_count || '0' }}
+          DAILY_EVENT_IDS: ${{ inputs.daily_event_ids || '' }}
           FORCE_PLUNDER: ${{ inputs.force_plunder && '1' || '0' }}
           SWEEP_TASKS: ${{ inputs.sweep_tasks || '' }}
         run: node main.js

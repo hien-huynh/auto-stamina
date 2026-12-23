@@ -4,6 +4,7 @@ const { runAutoOccupyBoneTreasureIf1AM, runAutoPlunderTreasureAt9AM } = require(
 const { fetchArenaDailyStats, runAutoArena, runAutoArenaAll3 } = require("./tasks/arena");
 const { runHuntTargetsAndDefaults } = require("./tasks/huntFragments");
 const { SECTION_DELAY_MS, runSweepTask } = require("./tasks/sweepDaily");
+const { fetchDailyWelfare, claimDailyWelfare } = require("./tasks/dailyWelfare");
 
 function formatArenaStatsNote(arenaStats, modes = ["normal", "limited", "kage"]) {
     if (!arenaStats || !Array.isArray(modes) || modes.length === 0) return "";
@@ -17,23 +18,36 @@ function formatArenaStatsNote(arenaStats, modes = ["normal", "limited", "kage"])
     return parts.length > 0 ? ` | ${parts.join(", ")}` : "";
 }
 
-async function syncAccountSnapshot(client, account, configs, playerState, spBuyStatus = null, includeArenaStats = false) {
-    if (!supabase.hasConfig() || !account || !account.id) return { spBuyStatus, arenaStats: null };
+async function syncAccountSnapshot(client, account, configs, playerState, spBuyStatus = null, includeFullStats = false, prefetchedDailyWelfare = null, prefetchedGoldStatus = null) {
+    if (!supabase.hasConfig() || !account || !account.id) {
+        return { spBuyStatus, goldBuyStatus: prefetchedGoldStatus, arenaStats: null, dailyWelfare: prefetchedDailyWelfare };
+    }
     const status = spBuyStatus || await client.fetchSpBuyStatus(configs.spBuyTiers, playerState.vipLv);
+    const goldStatus = prefetchedGoldStatus || await client.fetchGoldBuyStatus(configs.goldBuyTiers, playerState.vipLv);
     const payload = {
         last_sp: playerState.sp,
         last_stone: playerState.stone,
+        last_gold: playerState.gold,
         last_vip_lv: playerState.vipLv,
         last_sp_bought: status.boughtToday,
-        last_sp_max_buy: status.maxBuy
+        last_sp_max_buy: status.maxBuy,
+        last_gold_bought: goldStatus.boughtToday,
+        last_gold_max_buy: goldStatus.maxBuy
     };
     let arenaStats = null;
-    if (includeArenaStats) {
+    let dailyWelfare = prefetchedDailyWelfare;
+    if (includeFullStats) {
         arenaStats = await fetchArenaDailyStats(client);
         payload.last_arena_stats = arenaStats;
+        if (!dailyWelfare) {
+            dailyWelfare = await fetchDailyWelfare(client, configs, playerState);
+        }
+        payload.last_daily_events = dailyWelfare;
+    } else if (dailyWelfare) {
+        payload.last_daily_events = dailyWelfare;
     }
     await supabase.updateAccountSnapshot(account.id, payload);
-    return { spBuyStatus: status, arenaStats };
+    return { spBuyStatus: status, goldBuyStatus: goldStatus, arenaStats, dailyWelfare };
 }
 
 async function runAccountSession(account, configs, sbCatalogMap, runOpts = {}) {
@@ -42,6 +56,11 @@ async function runAccountSession(account, configs, sbCatalogMap, runOpts = {}) {
     const startedAt = new Date().toISOString();
     const runMode = String(runOpts.mode || "normal").trim().toLowerCase();
     const buySpCount = Math.max(0, Number(runOpts.buySpCount) || 0);
+    const buyGoldCount = Math.max(0, Number(runOpts.buyGoldCount) || 0);
+    const dailyEventIds = String(runOpts.dailyEventIds || "")
+        .split(",")
+        .map((x) => Number(x.trim()))
+        .filter((n) => n > 0);
 
     const client = createGameClient({
         username: account.game_user,
@@ -69,10 +88,12 @@ async function runAccountSession(account, configs, sbCatalogMap, runOpts = {}) {
         const { heros, lineupCsv, ownedItems, ownedEquips, herosObj, bagData } = await client.fetchHerosAndBag();
         const initSync = await syncAccountSnapshot(client, account, configs, playerState, null, runMode === "check_sp");
         let spBuyStatus = initSync.spBuyStatus;
+        let goldBuyStatus = initSync.goldBuyStatus;
         let arenaStats = initSync.arenaStats;
-        console.log(`   -> Team Lv.${playerState.teamLv} | VIP.${playerState.vipLv} | SP: ${playerState.sp} | Lượt mua SP: ${spBuyStatus ? `${spBuyStatus.boughtToday}/${spBuyStatus.maxBuy}` : "?"} | KC: ${playerState.stone}`);
+        let dailyWelfare = initSync.dailyWelfare;
+        console.log(`   -> Team Lv.${playerState.teamLv} | VIP.${playerState.vipLv} | SP: ${playerState.sp} | Vàng: ${playerState.gold.toLocaleString("vi-VN")} | KC: ${playerState.stone} | Mua SP: ${spBuyStatus ? `${spBuyStatus.boughtToday}/${spBuyStatus.maxBuy}` : "?"} | Mua Vàng: ${goldBuyStatus ? `${goldBuyStatus.boughtToday}/${goldBuyStatus.maxBuy}` : "?"}`);
 
-        // Chế độ chỉ Kiểm tra SP + đồng bộ số mảnh hiện có trong túi + đếm lượt Đấu Trường hôm nay lên Website
+        // Chế độ chỉ Kiểm tra SP + Vàng + đồng bộ số mảnh hiện có + Đấu Trường + Phúc Lợi Ngày lên Website
         if (runMode === "check_sp") {
             if (supabase.hasConfig() && account.id) {
                 const targetList = await supabase.getHuntTargets(account.id);
@@ -84,9 +105,58 @@ async function runAccountSession(account, configs, sbCatalogMap, runOpts = {}) {
                 }
             }
             const arenaLog = arenaStats
-                ? ` | Đấu trường hôm nay: ${arenaStats.total_all} trận (Thường ${arenaStats.normal.total}, Giới hạn ${arenaStats.limited.total}, Kage ${arenaStats.kage.total})`
+                ? ` | ĐT: Thường (${arenaStats.normal.total}/20), GH (${arenaStats.limited.total}/20), Kage (${arenaStats.kage.total}/20)`
                 : "";
-            console.log(`[CHECK-ONLY] Hoàn tất kiểm tra [${label}]: ${playerState.sp} SP | ${spBuyStatus ? `${spBuyStatus.boughtToday}/${spBuyStatus.maxBuy}` : "?"} lượt mua SP | ${playerState.stone} KC${arenaLog}.`);
+            const dailyLog = dailyWelfare
+                ? ` | Phúc lợi ngày: ${dailyWelfare.claimable_count} mốc có thể nhận`
+                : "";
+            console.log(`[CHECK-ONLY] Hoàn tất kiểm tra [${label}]: ${playerState.sp} SP | ${playerState.gold.toLocaleString("vi-VN")} Vàng | ${playerState.stone} KC${arenaLog}${dailyLog}.`);
+            return;
+        }
+
+        // Chế độ Mua Vàng (BuyGoods2([2001])) từ Website
+        if (runMode === "buy_gold") {
+            const reqGoldTimes = Math.max(1, buyGoldCount || 1);
+            const gRes = await client.buyGoldTimes(reqGoldTimes, configs.goldBuyTiers, playerState);
+            if (gRes.playerState) playerState = gRes.playerState;
+            spAfter = playerState.sp;
+            await syncAccountSnapshot(client, account, configs, playerState, spBuyStatus, true, null, gRes.goldBuyStatus);
+            const summary = `Mua Vàng: ${gRes.bought} lượt (+${gRes.totalGoldAdded.toLocaleString("vi-VN")} Vàng, -${gRes.totalKcSpent.toLocaleString("vi-VN")} KC)`;
+            await supabase.insertRunLog({
+                account_id: account.id || null,
+                account_label: label,
+                server_id: serverId || null,
+                started_at: startedAt,
+                finished_at: new Date().toISOString(),
+                sp_before: spBefore,
+                sp_after: spAfter,
+                collected: [],
+                status: "success",
+                summary
+            });
+            console.log(`\n=== HOÀN TẤT MUA VÀNG CỦA [${label}]: ${summary} ===`);
+            return;
+        }
+
+        // Chế độ Nhận thưởng Hoạt động -> Phúc Lợi Ngày (toàn bộ hoặc theo danh sách ID đã chọn)
+        if (runMode === "claim_daily") {
+            const cOut = await claimDailyWelfare(client, configs, playerState, dailyEventIds.length > 0 ? dailyEventIds : null);
+            if (cOut.playerState) playerState = cOut.playerState;
+            spAfter = playerState.sp;
+            await syncAccountSnapshot(client, account, configs, playerState, null, true, cOut.dailyWelfare);
+            await supabase.insertRunLog({
+                account_id: account.id || null,
+                account_label: label,
+                server_id: serverId || null,
+                started_at: startedAt,
+                finished_at: new Date().toISOString(),
+                sp_before: spBefore,
+                sp_after: spAfter,
+                collected: [],
+                status: "success",
+                summary: cOut.summary
+            });
+            console.log(`\n=== HOÀN TẤT NHẬN PHÚC LỢI NGÀY CỦA [${label}]: ${cOut.summary} ===`);
             return;
         }
 
@@ -310,6 +380,8 @@ async function main() {
         mode: (process.env.RUN_MODE || "normal").trim().toLowerCase(),
         targetAccountId: (process.env.TARGET_ACCOUNT_ID || "").trim(),
         buySpCount: Math.max(0, Number(process.env.BUY_SP_COUNT) || 0),
+        buyGoldCount: Math.max(0, Number(process.env.BUY_GOLD_COUNT) || 0),
+        dailyEventIds: (process.env.DAILY_EVENT_IDS || "").trim(),
         sweepTasks: (process.env.SWEEP_TASKS || "").trim().toLowerCase()
     };
 

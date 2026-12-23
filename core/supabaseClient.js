@@ -47,25 +47,27 @@ async function updateAccountSnapshot(accountId, snapshot) {
         ...snapshot,
         last_checked_at: new Date().toISOString()
     };
-    try {
-        await sbRequest(`game_accounts?id=eq.${encodeURIComponent(accountId)}`, {
-            method: "PATCH",
-            body
-        });
-    } catch (err) {
-        if (body.last_arena_stats !== undefined && String(err.message || "").includes("last_arena_stats")) {
-            const fallbackBody = { ...body };
-            delete fallbackBody.last_arena_stats;
-            try {
-                await sbRequest(`game_accounts?id=eq.${encodeURIComponent(accountId)}`, {
-                    method: "PATCH",
-                    body: fallbackBody
-                });
-                console.log(`[SB-WARN] Cột last_arena_stats chưa được tạo trên Supabase (đã lưu SP/KC thành công). Hãy chạy SQL ALTER TABLE để bật đếm Đấu Trường.`);
-                return;
-            } catch (_e2) {}
+    const optionalCols = ["last_arena_stats", "last_gold", "last_gold_bought", "last_gold_max_buy", "last_daily_events"];
+    let attemptBody = { ...body };
+
+    for (let tries = 0; tries <= optionalCols.length; tries++) {
+        try {
+            await sbRequest(`game_accounts?id=eq.${encodeURIComponent(accountId)}`, {
+                method: "PATCH",
+                body: attemptBody
+            });
+            return;
+        } catch (err) {
+            const msg = String(err.message || "");
+            const missingCol = optionalCols.find((c) => attemptBody[c] !== undefined && msg.includes(c));
+            if (missingCol) {
+                delete attemptBody[missingCol];
+                console.log(`[SB-WARN] Cột ${missingCol} chưa tồn tại trên Supabase -> Tạm bỏ qua và lưu các trường còn lại.`);
+                continue;
+            }
+            console.log(`[SB-WARN] Không thể cập nhật snapshot cho account ${accountId}: ${msg}`);
+            return;
         }
-        console.log(`[SB-WARN] Không thể cập nhật snapshot SP cho account ${accountId}: ${err.message}`);
     }
 }
 

@@ -94,6 +94,16 @@ async function loadGameConfigs() {
         }))
         .sort((a, b) => a.buyCount - b.buyCount);
 
+    const goldBuyTiers = (raw.goods2 || [])
+        .filter((g) => Number(g.id) === 2001)
+        .map((g) => ({
+            buyCount: Number(g.buy_count) || 0,
+            gold: Number(g.value) || ((Number(g.price) || 10) * 1000),
+            price: Number(g.price) || 0,
+            needVipLv: Number(g.need_vip_lv) || 0
+        }))
+        .sort((a, b) => a.buyCount - b.buyCount);
+
     return {
         heroMap,
         heroQualityMap,
@@ -102,6 +112,7 @@ async function loadGameConfigs() {
         chapterMap,
         globalVarMap,
         spBuyTiers,
+        goldBuyTiers,
         rawText,
         clientNrb,
         gameBundleUrl,
@@ -340,6 +351,63 @@ function createGameClient({ username, password, serverId = 0, nrb = DEFAULT_CLIE
         return { bought, totalSpAdded, totalKcSpent, playerState: freshPlayer, spBuyStatus: freshStatus };
     }
 
+    async function fetchGoldBuyStatus(goldBuyTiers = [], vipLv = 0) {
+        const res = await postRpc("DailyGet", ["PLAYER_GOODS2_COUNT_ID_2001"]);
+        const boughtToday = (res.ok && res.data && res.data.value !== undefined) ? (Number(res.data.value) || 0) : 0;
+        let maxBuy = 5;
+        if (Number(vipLv || 0) > 0 && Array.isArray(goldBuyTiers) && goldBuyTiers.length > 0) {
+            let best = 0;
+            for (const t of goldBuyTiers) {
+                if (t.needVipLv <= Number(vipLv) && t.buyCount > best) best = t.buyCount;
+            }
+            if (best > 0) maxBuy = best;
+        }
+        return { boughtToday, maxBuy };
+    }
+
+    async function buyGoldTimes(requestedCount, goldBuyTiers = [], playerState) {
+        const count = Math.max(0, Number(requestedCount) || 0);
+        if (count <= 0) return { bought: 0, totalGoldAdded: 0, totalKcSpent: 0, goldBuyStatus: null };
+
+        const goldBefore = Number(playerState.gold) || 0;
+        let status = await fetchGoldBuyStatus(goldBuyTiers, playerState.vipLv);
+        let bought = 0;
+        let totalGoldEst = 0;
+        let totalKcSpent = 0;
+
+        for (let i = 1; i <= count; i++) {
+            const nextTierNum = status.boughtToday + 1;
+            const tier = goldBuyTiers.find((t) => t.buyCount === nextTierNum) || goldBuyTiers[goldBuyTiers.length - 1];
+            if (!tier || status.boughtToday >= status.maxBuy) {
+                console.log(`[BUY-GOLD] Đã đạt giới hạn lượt mua Vàng trong ngày (${status.boughtToday}/${status.maxBuy}).`);
+                break;
+            }
+            if (playerState.stone < tier.price) {
+                console.log(`[BUY-GOLD] Không đủ Kim Cương mua lượt #${nextTierNum} (có ${playerState.stone} KC, cần ${tier.price} KC).`);
+                break;
+            }
+
+            const bRes = await postRpc("BuyGoods2", [2001]);
+            if (!bRes.ok) {
+                console.log(`[BUY-GOLD] Lỗi BuyGoods2(2001) tại lượt #${nextTierNum}: ${bRes.error || "lỗi"}`);
+                break;
+            }
+
+            bought++;
+            totalGoldEst += tier.gold;
+            totalKcSpent += tier.price;
+            status.boughtToday++;
+            playerState.stone = Math.max(0, playerState.stone - tier.price);
+            console.log(`[BUY-GOLD] Mua thành công lượt #${nextTierNum}/${status.maxBuy}: +~${tier.gold.toLocaleString("vi-VN")} Vàng (-${tier.price} KC)`);
+            await sleep(400);
+        }
+
+        const freshPlayer = await fetchPlayerState();
+        const freshStatus = await fetchGoldBuyStatus(goldBuyTiers, freshPlayer.vipLv);
+        const realGoldDelta = Math.max(totalGoldEst, (Number(freshPlayer.gold) || 0) - goldBefore);
+        return { bought, totalGoldAdded: realGoldDelta, totalKcSpent, playerState: freshPlayer, goldBuyStatus: freshStatus };
+    }
+
     return {
         rpcUrl,
         postRpc,
@@ -348,7 +416,9 @@ function createGameClient({ username, password, serverId = 0, nrb = DEFAULT_CLIE
         checkStaminaAndDecide,
         fetchHerosAndBag,
         fetchSpBuyStatus,
-        buyStaminaTimes
+        buyStaminaTimes,
+        fetchGoldBuyStatus,
+        buyGoldTimes
     };
 }
 
