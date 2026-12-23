@@ -9,6 +9,7 @@ on:
         type: choice
         options:
           - normal
+          - hunt_only
           - check_sp
           - buy_sp_only
           - buy_gold

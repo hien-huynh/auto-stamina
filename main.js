@@ -317,26 +317,34 @@ async function runAccountSession(account, configs, sbCatalogMap, runOpts = {}) {
             }
         }
 
-        // Chiếm cứ điểm Khai thác xương nếu đúng khung giờ VN (01:00-01:59 hoặc 05:00-05:30)
-        await runAutoOccupyBoneTreasureIf1AM(client, heros, configs.heroMap);
+        // Chiếm cứ điểm Khai thác xương & Cướp cứ điểm & Đấu trường chỉ chạy ở mode 'normal' (cronjob), không chạy ở 'hunt_only'
+        let plunderNote = "";
+        let arenaNote = "";
+        let includeArenaStatsInSummary = false;
 
-        // Cướp cứ điểm (>= 20 KC) nếu đúng khung giờ VN (03:00-03:59)
-        const plunderRes = await runAutoPlunderTreasureAt9AM(client, configs, {
-            playerAttr: playerState.rawAttr,
-            herosObj,
-            bagData
-        });
+        if (runMode !== "hunt_only") {
+            // Chiếm cứ điểm Khai thác xương nếu đúng khung giờ VN (01:00-01:59 hoặc 05:00-05:30)
+            await runAutoOccupyBoneTreasureIf1AM(client, heros, configs.heroMap);
 
-        // Đánh 1 lượt cả 3 đấu trường (Thường / Giới Hạn / Lôi Đài Kage)
-        const arenaRes = await runAutoArenaAll3(client, heros, configs.heroMap);
+            // Cướp cứ điểm (>= 20 KC) nếu đúng khung giờ VN (03:00-03:59)
+            const plunderRes = await runAutoPlunderTreasureAt9AM(client, configs, {
+                playerAttr: playerState.rawAttr,
+                herosObj,
+                bagData
+            });
 
-        const plunderNote = (!plunderRes.skipped) ? ` | Cướp CĐ: ${plunderRes.wins} trận (+${plunderRes.totalKC} KC)` : "";
-        const arenaNote = arenaRes ? ` | Đấu trường: ${arenaRes.fought}/3 (Thắng ${arenaRes.wins})` : "";
+            // Đánh 1 lượt cả 3 đấu trường (Thường / Giới Hạn / Lôi Đài Kage)
+            const arenaRes = await runAutoArenaAll3(client, heros, configs.heroMap);
+
+            plunderNote = (!plunderRes.skipped) ? ` | Cướp CĐ: ${plunderRes.wins} trận (+${plunderRes.totalKC} KC)` : "";
+            arenaNote = arenaRes ? ` | Đấu trường: ${arenaRes.fought}/3 (Thắng ${arenaRes.wins})` : "";
+            includeArenaStatsInSummary = true;
+        }
 
         if (playerState.sp < MIN_SP_TO_CONTINUE) {
             console.log(`[DỪNG] Thể lực ban đầu quá thấp (${playerState.sp} < ${MIN_SP_TO_CONTINUE} SP). Kết thúc phiên của [${label}].`);
-            const endSync = await syncAccountSnapshot(client, account, configs, playerState, spBuyStatus, true);
-            const arenaCountsNote = formatArenaStatsNote(endSync.arenaStats, ["normal", "limited", "kage"]);
+            const endSync = await syncAccountSnapshot(client, account, configs, playerState, spBuyStatus, includeArenaStatsInSummary);
+            const arenaCountsNote = includeArenaStatsInSummary ? formatArenaStatsNote(endSync.arenaStats, ["normal", "limited", "kage"]) : "";
             await supabase.insertRunLog({
                 account_id: account.id || null,
                 account_label: label,
@@ -367,8 +375,8 @@ async function runAccountSession(account, configs, sbCatalogMap, runOpts = {}) {
         playerState = huntOut.playerState || playerState;
         spAfter = huntOut.spAfter;
 
-        const endSync = await syncAccountSnapshot(client, account, configs, playerState, null, true);
-        const arenaCountsNote = formatArenaStatsNote(endSync.arenaStats, ["normal", "limited", "kage"]);
+        const endSync = await syncAccountSnapshot(client, account, configs, playerState, null, includeArenaStatsInSummary);
+        const arenaCountsNote = includeArenaStatsInSummary ? formatArenaStatsNote(endSync.arenaStats, ["normal", "limited", "kage"]) : "";
 
         const collectedArr = Object.values(collectedMap);
         const fragSum = collectedArr.reduce((s, x) => s + x.gained, 0);
