@@ -121,6 +121,43 @@ async function claimDailyFreeSp(client, configs, playerState) {
     };
 }
 
+// Tự động kiểm tra & nhận SP miễn phí (12h-14h / 18h-20h / 21h-24h) trước khi chạy săn mảnh / càn quét.
+// Ngoài khung giờ sẽ thoát ngay (0 RPC thừa).
+async function tryAutoClaimDailyFreeSp(client, configs, playerState) {
+    const vnNow = getVnNowParts();
+    const inWindow = FREE_SP_SLOTS.find((s) => vnNow.hour >= s.startHour && vnNow.hour < s.endHour);
+    if (!inWindow) {
+        return { claimed: false, slot: null, addedSp: 0, playerState, note: "" };
+    }
+
+    const beforeFreeSp = await fetchDailyFreeSpStatus(client);
+    const activeSlot = beforeFreeSp.slots.find((s) => s.canClaimNow);
+    if (!activeSlot) {
+        console.log(`[AUTO-FREE-SP] Khung giờ ${inWindow.label} đã nhận SP rồi -> Tiếp tục tác vụ chính.`);
+        return { claimed: false, slot: inWindow, addedSp: 0, playerState, note: "" };
+    }
+
+    const spBefore = Number(playerState && playerState.sp) || 0;
+    const awardRes = await client.postRpc("DailyTaskAward", [MISSION_TYPE_SP]);
+    if (!awardRes.ok) {
+        console.log(`[AUTO-FREE-SP] Lỗi DailyTaskAward([12]) (${activeSlot.label}): ${awardRes.error || "lỗi"}`);
+        return { claimed: false, slot: activeSlot, addedSp: 0, playerState, note: "" };
+    }
+
+    await client.postRpc("SpInfo", []);
+    await sleep(300);
+    const freshPlayer = await client.fetchPlayerState();
+    const addedSp = Math.max(activeSlot.sp, (Number(freshPlayer.sp) || 0) - spBefore);
+    console.log(`[AUTO-FREE-SP] Tự động nhận SP miễn phí (${activeSlot.label}): +${addedSp} SP (SP: ${spBefore} -> ${freshPlayer.sp})`);
+    return {
+        claimed: true,
+        slot: activeSlot,
+        addedSp,
+        playerState: freshPlayer,
+        note: ` | Nhận SP (${activeSlot.label}): +${addedSp} SP`
+    };
+}
+
 // Đọc nhóm 3 (index = 2) trong ConfigGlobalVar.ACTIVITI_TITLE -> chính xác là mục "Phúc Lợi Ngày" (act_bar_title_3)
 function getDailyWelfareKindSet(configs) {
     const set = Object.create(null);
@@ -380,6 +417,7 @@ module.exports = {
     getDailyWelfareKindSet,
     fetchDailyFreeSpStatus,
     claimDailyFreeSp,
+    tryAutoClaimDailyFreeSp,
     fetchDailyWelfare,
     claimDailyWelfare
 };
