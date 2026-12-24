@@ -680,6 +680,8 @@ async function fetchArenaTop20Data(client, heros = [], playerState = null, extra
 
         if (nInfoRes.ok && nInfoRes.data) {
             const rObj = nInfoRes.data.rank || nInfoRes.data;
+            const nFid = Number(rObj.fighter_id || nInfoRes.data.fighter_id || 0);
+            if (nFid > 0 && !out.my_player_id) out.my_player_id = nFid;
             out.normal.my_rank = Number(rObj.rank || nInfoRes.data.my_rank || 0);
             out.normal.my_power = Number(rObj.fight_value || nInfoRes.data.fight_value || 0);
             out.normal.my_heros = parseCompactDefHeros(rObj.def_heros || nInfoRes.data.def_heros, ownedById);
@@ -767,6 +769,8 @@ async function fetchArenaTop20Data(client, heros = [], playerState = null, extra
 
         if (lInfoRes.ok && lInfoRes.data) {
             const info = lInfoRes.data;
+            const lFid = Number(info.fighter_id || info.player_id || 0);
+            if (lFid > 0 && !out.my_player_id) out.my_player_id = lFid;
             out.limited.my_rank = Number(info.rank || info.my_rank || 0);
             out.limited.my_power = Number(info.fight_value || info.power || 0);
             out.limited.my_heros = parseCompactDefHeros(info.defense || info.def_heros || info.attack, ownedById);
