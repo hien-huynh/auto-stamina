@@ -57,7 +57,8 @@ async function updateAccountSnapshot(accountId, snapshot) {
         "last_sp_max",
         "last_team_lv",
         "last_team_exp",
-        "last_team_max_exp"
+        "last_team_max_exp",
+        "last_arena_top20"
     ];
     let attemptBody = { ...body };
 

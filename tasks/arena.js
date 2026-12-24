@@ -566,6 +566,200 @@ async function runAutoArena(client, heros, heroMap = null, selectedModes = ["nor
     return { fought, wins, totalModes, results, summary };
 }
 
+function parseCompactDefHeros(raw, ownedById = null) {
+    if (!raw) return [];
+    let arr = [];
+    if (Array.isArray(raw)) {
+        arr = raw;
+    } else if (typeof raw === "string") {
+        const s = raw.trim();
+        if (!s) return [];
+        if (s.startsWith("[")) {
+            try {
+                const parsed = JSON.parse(s);
+                if (Array.isArray(parsed)) arr = parsed;
+            } catch (_e) {
+                arr = [];
+            }
+        } else {
+            arr = s.split(",");
+        }
+    }
+
+    const out = [];
+    const seen = Object.create(null);
+    for (const item of arr) {
+        if (!item) continue;
+        let hid = 0;
+        let lv = 0;
+        let q = 0;
+        let star = 0;
+        let power = 0;
+
+        if (typeof item === "object") {
+            hid = Number(item.hero_id || item.id) || 0;
+            lv = Number(item.lv || item.level) || 0;
+            q = Number(item.quality || item.q) || 0;
+            star = Number(item.star || item.star_lv) || 0;
+            power = Number(item.fight_value || item.power || item.fc) || 0;
+        } else {
+            hid = Number(item) || 0;
+        }
+
+        if (hid <= 0 || seen[hid]) continue;
+        seen[hid] = true;
+
+        if (ownedById && ownedById[hid]) {
+            const oh = ownedById[hid];
+            if (!lv) lv = Number(oh.lv || oh.level) || 1;
+            if (!q) q = Number(oh.quality) || 1;
+            if (!star) star = Number(oh.star || oh.star_lv) || 1;
+            if (!power) power = Number(oh.fight_value || oh.power) || 0;
+        }
+
+        out.push({
+            id: hid,
+            lv: lv || 1,
+            q: q || 1,
+            star: star || 1,
+            power: power || 0
+        });
+    }
+    return out.slice(0, 5);
+}
+
+// Lấy Top 20 BXH Đấu Trường Thường + Đấu Trường Giới Hạn cùng đội hình thủ của họ & của tài khoản hiện tại
+async function fetchArenaTop20Data(client, heros = [], playerState = null) {
+    const ownedById = Object.create(null);
+    for (const h of (Array.isArray(heros) ? heros : [])) {
+        const hid = getHeroId(h);
+        if (hid > 0) ownedById[hid] = h;
+    }
+
+    const myPlayerId = Number((playerState && playerState.rawAttr && playerState.rawAttr.id) || 0);
+    const out = {
+        updated_at: new Date().toISOString(),
+        my_player_id: myPlayerId,
+        normal: { my_rank: 0, my_power: 0, my_heros: [], top20: [] },
+        limited: { my_rank: 0, my_power: 0, my_heros: [], top20: [] }
+    };
+
+    // 1. ĐẤU TRƯỜNG THƯỜNG: ArenaInfo + ArenaRank + PlayerArenaInfo (Top 20)
+    try {
+        const [nInfoRes, nRankRes] = await Promise.all([
+            client.postRpc("ArenaInfo", []),
+            client.postRpc("ArenaRank", [])
+        ]);
+
+        if (nInfoRes.ok && nInfoRes.data) {
+            const rObj = nInfoRes.data.rank || nInfoRes.data;
+            out.normal.my_rank = Number(rObj.rank || nInfoRes.data.my_rank || 0);
+            out.normal.my_power = Number(rObj.fight_value || nInfoRes.data.fight_value || 0);
+            out.normal.my_heros = parseCompactDefHeros(rObj.def_heros || nInfoRes.data.def_heros, ownedById);
+            if (!out.normal.my_power && out.normal.my_heros.length > 0) {
+                out.normal.my_power = out.normal.my_heros.reduce((s, x) => s + (x.power || 0), 0);
+            }
+        }
+
+        if (nRankRes.ok && nRankRes.data && nRankRes.data.ranks) {
+            const rawRanks = nRankRes.data.ranks;
+            const list = [];
+            if (Array.isArray(rawRanks)) {
+                for (let i = 0; i < rawRanks.length; i++) {
+                    if (rawRanks[i]) list.push(Object.assign({ rank: Number(rawRanks[i].rank) || (i + 1) }, rawRanks[i]));
+                }
+            } else {
+                for (const rk in rawRanks) {
+                    if (rawRanks[rk]) list.push(Object.assign({ rank: Number(rk) || Number(rawRanks[rk].rank) || 0 }, rawRanks[rk]));
+                }
+            }
+            list.sort((a, b) => (a.rank || 9999) - (b.rank || 9999));
+            const top20Raw = list.slice(0, 20);
+
+            for (const entry of top20Raw) {
+                const fid = Number(entry.fighter_id || entry.player_id || 0);
+                let defHeros = parseCompactDefHeros(entry.def_heros);
+                let power = Number(entry.fight_value || 0);
+
+                if (fid !== 0 && (defHeros.length === 0 || power <= 0)) {
+                    const pInfo = await client.postRpc("PlayerArenaInfo", [fid]);
+                    if (pInfo.ok && pInfo.data) {
+                        const dHeros = parseCompactDefHeros(pInfo.data.def_heros);
+                        if (dHeros.length > 0) defHeros = dHeros;
+                        if (Number(pInfo.data.fight_value) > 0) power = Number(pInfo.data.fight_value);
+                    }
+                    await sleep(140);
+                }
+
+                if (myPlayerId > 0 && fid === myPlayerId) {
+                    if (!out.normal.my_rank) out.normal.my_rank = Number(entry.rank) || 0;
+                    if (power > 0) out.normal.my_power = power;
+                    if (defHeros.length > 0 && out.normal.my_heros.length === 0) out.normal.my_heros = defHeros;
+                }
+
+                out.normal.top20.push({
+                    rank: Number(entry.rank) || 0,
+                    fighter_id: fid,
+                    name: String(entry.player_name || entry.name || `Top #${entry.rank}`),
+                    lv: Number(entry.player_lv || entry.lv || 0),
+                    power,
+                    heros: defHeros
+                });
+            }
+        }
+    } catch (err) {
+        console.log(`[ARENA-TOP20] Lỗi lấy BXH Đấu Trường Thường: ${err.message}`);
+    }
+
+    // 2. ĐẤU TRƯỜNG GIỚI HẠN: LimitedArenaInfo + LimitedArenaRank (Top 20)
+    try {
+        const [lInfoRes, lRankRes] = await Promise.all([
+            client.postRpc("LimitedArenaInfo", []),
+            client.postRpc("LimitedArenaRank", [])
+        ]);
+
+        if (lInfoRes.ok && lInfoRes.data) {
+            const info = lInfoRes.data;
+            out.limited.my_rank = Number(info.rank || info.my_rank || 0);
+            out.limited.my_power = Number(info.fight_value || info.power || 0);
+            out.limited.my_heros = parseCompactDefHeros(info.defense || info.def_heros || info.attack, ownedById);
+            if (!out.limited.my_power && out.limited.my_heros.length > 0) {
+                out.limited.my_power = out.limited.my_heros.reduce((s, x) => s + (x.power || 0), 0);
+            }
+        }
+
+        if (lRankRes.ok && lRankRes.data && Array.isArray(lRankRes.data.ranks)) {
+            const list = lRankRes.data.ranks.slice().sort((a, b) => (Number(a.rank) || 9999) - (Number(b.rank) || 9999));
+            const top20Raw = list.slice(0, 20);
+            for (const entry of top20Raw) {
+                const fid = Number(entry.fighter_id || entry.player_id || 0);
+                const defHeros = parseCompactDefHeros(entry.def_heros);
+                const power = Number(entry.fight_value || 0);
+
+                if (myPlayerId > 0 && fid === myPlayerId) {
+                    if (!out.limited.my_rank) out.limited.my_rank = Number(entry.rank) || 0;
+                    if (power > 0) out.limited.my_power = power;
+                    if (defHeros.length > 0 && out.limited.my_heros.length === 0) out.limited.my_heros = defHeros;
+                }
+
+                out.limited.top20.push({
+                    rank: Number(entry.rank) || 0,
+                    fighter_id: fid,
+                    name: String(entry.player_name || entry.name || `Top #${entry.rank}`),
+                    lv: Number(entry.player_lv || entry.lv || 0),
+                    power,
+                    heros: defHeros
+                });
+            }
+        }
+    } catch (err) {
+        console.log(`[ARENA-TOP20] Lỗi lấy BXH Đấu Trường Giới Hạn: ${err.message}`);
+    }
+
+    console.log(`[ARENA-TOP20] Đã đồng bộ BXH Top 20: Thường (${out.normal.top20.length} người, hạng #${out.normal.my_rank || "?"}) | Giới hạn (${out.limited.top20.length} người, hạng #${out.limited.my_rank || "?"})`);
+    return out;
+}
+
 async function runAutoArenaAll3(client, heros, heroMap = null) {
     return runAutoArena(client, heros, heroMap, ["normal", "limited", "kage"]);
 }
@@ -573,6 +767,7 @@ async function runAutoArenaAll3(client, heros, heroMap = null) {
 module.exports = {
     parseHeroIdList,
     fetchArenaDailyStats,
+    fetchArenaTop20Data,
     runAutoArena,
     runAutoArenaAll3
 };
