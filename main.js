@@ -51,7 +51,7 @@ function buildHerosSnapshot(heros, ownedItems = {}, ownedEquips = {}) {
     };
 }
 
-async function syncAccountSnapshot(client, account, configs, playerState, spBuyStatus = null, includeFullStats = false, prefetchedDailyWelfare = null, prefetchedGoldStatus = null, herosSnapshot = null, herosList = null) {
+async function syncAccountSnapshot(client, account, configs, playerState, spBuyStatus = null, includeFullStats = false, prefetchedDailyWelfare = null, prefetchedGoldStatus = null, herosSnapshot = null, herosList = null, extraBattleData = null) {
     if (!supabase.hasConfig() || !account || !account.id) {
         return { spBuyStatus, goldBuyStatus: prefetchedGoldStatus, arenaStats: null, dailyWelfare: prefetchedDailyWelfare };
     }
@@ -81,7 +81,20 @@ async function syncAccountSnapshot(client, account, configs, playerState, spBuyS
             dailyWelfare = await fetchDailyWelfare(client, configs, playerState);
         }
         payload.last_daily_events = dailyWelfare;
-        payload.last_arena_top20 = await fetchArenaTop20Data(client, herosList || [], playerState);
+        const top20Pack = await fetchArenaTop20Data(client, herosList || [], playerState, extraBattleData);
+        if (top20Pack) {
+            payload.last_arena_top20 = top20Pack.summaryTop20;
+            if (top20Pack.battleState) {
+                payload.last_battle_state = top20Pack.battleState;
+            }
+            const addAccId = (rows) => rows.map((r) => ({ account_id: account.id, ...r }));
+            if (top20Pack.normalEntries.length > 0) {
+                await supabase.replaceArenaTop20Entries(account.id, "normal", addAccId(top20Pack.normalEntries));
+            }
+            if (top20Pack.limitedEntries.length > 0) {
+                await supabase.replaceArenaTop20Entries(account.id, "limited", addAccId(top20Pack.limitedEntries));
+            }
+        }
     } else if (dailyWelfare) {
         payload.last_daily_events = dailyWelfare;
     }
@@ -129,7 +142,8 @@ async function runAccountSession(account, configs, sbCatalogMap, runOpts = {}) {
 
         const { heros, lineupCsv, ownedItems, ownedEquips, herosObj, bagData } = await client.fetchHerosAndBag();
         const getHerosSnap = () => buildHerosSnapshot(heros, ownedItems, ownedEquips);
-        const initSync = await syncAccountSnapshot(client, account, configs, playerState, null, runMode === "check_sp", null, null, getHerosSnap(), heros);
+        const getBattleData = () => ({ playerAttr: playerState.rawAttr, herosObj, bagData });
+        const initSync = await syncAccountSnapshot(client, account, configs, playerState, null, runMode === "check_sp", null, null, getHerosSnap(), heros, getBattleData());
         let spBuyStatus = initSync.spBuyStatus;
         let goldBuyStatus = initSync.goldBuyStatus;
         let arenaStats = initSync.arenaStats;
@@ -274,7 +288,7 @@ async function runAccountSession(account, configs, sbCatalogMap, runOpts = {}) {
             }
 
             spAfter = playerState.sp;
-            const endSync = await syncAccountSnapshot(client, account, configs, playerState, null, true, null, null, null, heros);
+            const endSync = await syncAccountSnapshot(client, account, configs, playerState, null, true, null, null, null, heros, getBattleData());
             const arenaCountNote = formatArenaStatsNote(endSync.arenaStats, arenaModes);
             const finalSummary = (summaryParts.join(" | ") || "Không có mục nào được chọn") + freeSpNote + arenaCountNote;
             await supabase.insertRunLog({
@@ -301,7 +315,7 @@ async function runAccountSession(account, configs, sbCatalogMap, runOpts = {}) {
             const arenaRes = await runAutoArena(client, heros, configs.heroMap, modes);
             playerState = await client.fetchPlayerState();
             spAfter = playerState.sp;
-            const endSync = await syncAccountSnapshot(client, account, configs, playerState, null, true, null, null, null, heros);
+            const endSync = await syncAccountSnapshot(client, account, configs, playerState, null, true, null, null, null, heros, getBattleData());
             const arenaCountNote = formatArenaStatsNote(endSync.arenaStats, modes);
             await supabase.insertRunLog({
                 account_id: account.id || null,
@@ -394,7 +408,7 @@ async function runAccountSession(account, configs, sbCatalogMap, runOpts = {}) {
 
         if (playerState.sp < MIN_SP_TO_CONTINUE) {
             console.log(`[DỪNG] Thể lực ban đầu quá thấp (${playerState.sp} < ${MIN_SP_TO_CONTINUE} SP). Kết thúc phiên của [${label}].`);
-            const endSync = await syncAccountSnapshot(client, account, configs, playerState, spBuyStatus, includeArenaStatsInSummary || autoClaimedFreeSp, null, null, null, heros);
+            const endSync = await syncAccountSnapshot(client, account, configs, playerState, spBuyStatus, includeArenaStatsInSummary || autoClaimedFreeSp, null, null, null, heros, getBattleData());
             const arenaCountsNote = includeArenaStatsInSummary ? formatArenaStatsNote(endSync.arenaStats, ["normal", "limited", "kage"]) : "";
             await supabase.insertRunLog({
                 account_id: account.id || null,
@@ -426,7 +440,7 @@ async function runAccountSession(account, configs, sbCatalogMap, runOpts = {}) {
         playerState = huntOut.playerState || playerState;
         spAfter = huntOut.spAfter;
 
-        const endSync = await syncAccountSnapshot(client, account, configs, playerState, null, includeArenaStatsInSummary || autoClaimedFreeSp, null, null, getHerosSnap(), heros);
+        const endSync = await syncAccountSnapshot(client, account, configs, playerState, null, includeArenaStatsInSummary || autoClaimedFreeSp, null, null, getHerosSnap(), heros, getBattleData());
         const arenaCountsNote = includeArenaStatsInSummary ? formatArenaStatsNote(endSync.arenaStats, ["normal", "limited", "kage"]) : "";
 
         const collectedArr = Object.values(collectedMap);

@@ -58,7 +58,8 @@ async function updateAccountSnapshot(accountId, snapshot) {
         "last_team_lv",
         "last_team_exp",
         "last_team_max_exp",
-        "last_arena_top20"
+        "last_arena_top20",
+        "last_battle_state"
     ];
     let attemptBody = { ...body };
 
@@ -80,6 +81,25 @@ async function updateAccountSnapshot(accountId, snapshot) {
             console.log(`[SB-WARN] Không thể cập nhật snapshot cho account ${accountId}: ${msg}`);
             return;
         }
+    }
+}
+
+async function replaceArenaTop20Entries(accountId, mode, entries) {
+    if (!hasConfig() || !accountId || !mode) return;
+    try {
+        await sbRequest(
+            `arena_top20_entries?account_id=eq.${encodeURIComponent(accountId)}&mode=eq.${encodeURIComponent(mode)}`,
+            { method: "DELETE" }
+        );
+        if (Array.isArray(entries) && entries.length > 0) {
+            await sbRequest("arena_top20_entries", {
+                method: "POST",
+                prefer: "return=minimal",
+                body: entries
+            });
+        }
+    } catch (err) {
+        console.log(`[SB-WARN] Không thể ghi arena_top20_entries (${mode}): ${err.message}`);
     }
 }
 
@@ -148,6 +168,7 @@ module.exports = {
     getActiveAccounts,
     getAccountById,
     updateAccountSnapshot,
+    replaceArenaTop20Entries,
     upsertAppSetting,
     getFragmentCatalogMap,
     getHuntTargets,
