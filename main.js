@@ -3,6 +3,7 @@ const supabase = require("./core/supabaseClient");
 const { runAutoOccupyBoneTreasureIf1AM, runAutoPlunderTreasureAt9AM } = require("./tasks/treasure");
 const { fetchArenaDailyStats, fetchArenaTop20Data, runAutoArena, runAutoArenaAll3 } = require("./tasks/arena");
 const { runHuntTargetsAndDefaults } = require("./tasks/huntFragments");
+const { runPriorityUpgradeHeroQueue } = require("./tasks/upgradeHero");
 const { SECTION_DELAY_MS, runSweepTask } = require("./tasks/sweepDaily");
 const { fetchDailyWelfare, claimDailyWelfare, claimDailyFreeSp, tryAutoClaimDailyFreeSp } = require("./tasks/dailyWelfare");
 
@@ -437,7 +438,8 @@ async function runAccountSession(account, configs, sbCatalogMap, runOpts = {}) {
             includeArenaStatsInSummary = true;
         }
 
-        if (playerState.sp < MIN_SP_TO_CONTINUE) {
+        const hasUpgradeQueue = Array.isArray(account && account.upgrade_hero_queue) && account.upgrade_hero_queue.some((x) => Number(x && x.steps) > 0);
+        if (playerState.sp < MIN_SP_TO_CONTINUE && !hasUpgradeQueue) {
             console.log(`[DỪNG] Thể lực ban đầu quá thấp (${playerState.sp} < ${MIN_SP_TO_CONTINUE} SP). Kết thúc phiên của [${label}].`);
             const endSync = await syncAccountSnapshot(client, account, configs, playerState, spBuyStatus, includeArenaStatsInSummary || autoClaimedFreeSp, null, null, null, heros, getBattleData());
             const arenaCountsNote = includeArenaStatsInSummary ? formatArenaStatsNote(endSync.arenaStats, ["normal", "limited", "kage"]) : "";
@@ -456,21 +458,44 @@ async function runAccountSession(account, configs, sbCatalogMap, runOpts = {}) {
             return;
         }
 
-        const huntOut = await runHuntTargetsAndDefaults({
-            client,
-            account,
-            configs,
-            sbCatalogMap,
-            supabase,
-            playerState,
-            heros,
-            lineupCsv,
-            ownedItems,
-            ownedEquips,
-            collectedMap
-        });
-        playerState = huntOut.playerState || playerState;
-        spAfter = huntOut.spAfter;
+        // Luồng ưu tiên Tăng Bậc Ninja trước khi săn mảnh mục tiêu / mảnh mặc định
+        let upgradeNote = "";
+        if (hasUpgradeQueue) {
+            const upgOut = await runPriorityUpgradeHeroQueue({
+                client,
+                account,
+                configs,
+                supabase,
+                playerState,
+                heros,
+                lineupCsv,
+                ownedItems,
+                ownedEquips,
+                collectedMap
+            });
+            playerState = upgOut.playerState || playerState;
+            spAfter = upgOut.spAfter;
+            upgradeNote = upgOut.summary || "";
+            await refreshLatestHeros();
+        }
+
+        if (playerState.sp >= MIN_SP_TO_CONTINUE) {
+            const huntOut = await runHuntTargetsAndDefaults({
+                client,
+                account,
+                configs,
+                sbCatalogMap,
+                supabase,
+                playerState,
+                heros,
+                lineupCsv,
+                ownedItems,
+                ownedEquips,
+                collectedMap
+            });
+            playerState = huntOut.playerState || playerState;
+            spAfter = huntOut.spAfter;
+        }
 
         await refreshLatestHeros();
         const endSync = await syncAccountSnapshot(client, account, configs, playerState, null, includeArenaStatsInSummary || autoClaimedFreeSp, null, null, getHerosSnap(), heros, getBattleData());
@@ -488,7 +513,7 @@ async function runAccountSession(account, configs, sbCatalogMap, runOpts = {}) {
             sp_after: spAfter,
             collected: collectedArr,
             status: "success",
-            summary: (fragSum > 0 ? `Thu thập ${fragSum} mảnh/thuật` : "Hoàn tất phiên (không có mảnh mới)") + freeSpNote + buySpNote + plunderNote + arenaNote + arenaCountsNote
+            summary: (fragSum > 0 ? `Thu thập ${fragSum} mảnh/thuật` : (upgradeNote ? "Hoàn tất tăng bậc" : "Hoàn tất phiên (không có mảnh mới)")) + upgradeNote + freeSpNote + buySpNote + plunderNote + arenaNote + arenaCountsNote
         });
         console.log(`\n=== HOÀN TẤT PHIÊN CỦA [${label}] ===`);
     } catch (err) {

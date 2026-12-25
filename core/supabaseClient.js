@@ -137,6 +137,20 @@ async function updateTargetQty(targetId, currentQty) {
     }
 }
 
+async function updateUpgradeHeroQueue(accountId, queue) {
+    if (!hasConfig() || !accountId) return;
+    try {
+        await sbRequest(`game_accounts?id=eq.${encodeURIComponent(accountId)}`, {
+            method: "PATCH",
+            body: {
+                upgrade_hero_queue: Array.isArray(queue) ? queue : []
+            }
+        });
+    } catch (err) {
+        console.log(`[SB-WARN] Không thể cập nhật upgrade_hero_queue cho account ${accountId}: ${err.message}`);
+    }
+}
+
 async function insertRunLog(payload) {
     if (!hasConfig()) return;
     try {
@@ -174,5 +188,6 @@ module.exports = {
     getHuntTargets,
     getDefaultFragments,
     updateTargetQty,
+    updateUpgradeHeroQueue,
     insertRunLog
 };

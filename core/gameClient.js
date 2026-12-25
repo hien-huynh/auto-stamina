@@ -104,6 +104,16 @@ async function loadGameConfigs() {
         }
     }
 
+    const expBooks = (raw.item || [])
+        .filter((it) => Number(it.item_type) === 1 && Number(it.add_exp) > 0)
+        .map((it) => ({
+            id: Number(it.id) || 0,
+            name: String(it.name || `Book_${it.id}`),
+            addExp: Number(it.add_exp) || 0
+        }))
+        .filter((b) => b.id > 0 && b.addExp > 0)
+        .sort((a, b) => b.addExp - a.addExp);
+
     const spBuyTiers = (raw.goods2 || [])
         .filter((g) => Number(g.id) === 1001)
         .map((g) => ({
@@ -133,6 +143,7 @@ async function loadGameConfigs() {
         globalVarMap,
         levelMap,
         heroLevelMap,
+        expBooks,
         spBuyTiers,
         goldBuyTiers,
         rawText,
