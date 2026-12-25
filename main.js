@@ -537,6 +537,7 @@ async function main() {
     const runOpts = {
         mode: (process.env.RUN_MODE || "normal").trim().toLowerCase(),
         targetAccountId: (process.env.TARGET_ACCOUNT_ID || "").trim(),
+        ownerId: (process.env.OWNER_ID || "").trim(),
         buySpCount: Math.max(0, Number(process.env.BUY_SP_COUNT) || 0),
         buyGoldCount: Math.max(0, Number(process.env.BUY_GOLD_COUNT) || 0),
         dailyEventIds: (process.env.DAILY_EVENT_IDS || "").trim(),
@@ -560,9 +561,9 @@ async function main() {
             return;
         }
 
-        const activeAccounts = await supabase.getActiveAccounts();
+        const activeAccounts = await supabase.getActiveAccounts(runOpts.ownerId);
         if (activeAccounts.length === 0) {
-            console.log("[SB] Không có tài khoản nào đang bật (is_active = true). Kết thúc.");
+            console.log(`[SB] Không có tài khoản nào đang bật${runOpts.ownerId ? ` cho owner=${runOpts.ownerId}` : ""} (is_active = true). Kết thúc.`);
             return;
         }
 

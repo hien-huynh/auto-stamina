@@ -30,8 +30,9 @@ async function sbRequest(path, { method = "GET", body = null, prefer = "" } = {}
     return json;
 }
 
-async function getActiveAccounts() {
-    const rows = await sbRequest("game_accounts?is_active=eq.true&select=*&order=created_at.asc");
+async function getActiveAccounts(ownerId = "") {
+    const ownerFilter = ownerId ? `&owner_id=eq.${encodeURIComponent(ownerId)}` : "";
+    const rows = await sbRequest(`game_accounts?is_active=eq.true${ownerFilter}&select=*&order=created_at.asc`);
     return Array.isArray(rows) ? rows : [];
 }
 

@@ -1,0 +1,88 @@
+name: Auto stamina (User 2)
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Chế độ chạy (normal / check_sp / buy_sp_only / sweep_*)'
+        required: false
+        type: choice
+        options:
+          - normal
+          - hunt_only
+          - check_sp
+          - buy_sp_only
+          - buy_gold
+          - claim_daily
+          - claim_free_sp
+          - custom_tasks
+          - arena_all
+          - arena_normal
+          - arena_limited
+          - arena_kage
+          - sweep_all
+          - sweep_san_bat
+          - sweep_thi_luyen
+          - sweep_vi_thu
+          - sweep_tranh_ba
+        default: normal
+      target_account_id:
+        description: 'ID tài khoản cần chạy (để trống = chạy tất cả acc đang bật của User 2)'
+        required: false
+        type: string
+        default: ''
+      buy_sp_count:
+        description: 'Số lượt mua thêm Thể Lực trước khi quét'
+        required: false
+        type: string
+        default: '0'
+      buy_gold_count:
+        description: 'Số lượt mua Vàng (mode=buy_gold)'
+        required: false
+        type: string
+        default: '0'
+      daily_event_ids:
+        description: 'Danh sách ID mốc Phúc Lợi Ngày cần nhận (để trống = nhận tất cả)'
+        required: false
+        type: string
+        default: ''
+      force_plunder:
+        description: 'Test cướp cứ điểm ngay (bỏ qua check 3h sáng VN)'
+        required: false
+        type: boolean
+        default: false
+      sweep_tasks:
+        description: 'Danh sách mục cần chạy (san_bat,thi_luyen,vi_thu,tranh_ba,arena_normal,arena_limited,arena_kage)'
+        required: false
+        type: string
+        default: ''
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    concurrency:
+      group: acc-${{ inputs.target_account_id || 'cron-user2' }}
+      cancel-in-progress: false
+    steps:
+      - name: Tải code từ repo
+        uses: actions/checkout@v4
+
+      - name: Cài đặt Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Auto stamina
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          GAME_SERVER_URL: ${{ secrets.GAME_SERVER_URL }}
+          RUN_MODE: ${{ inputs.mode || 'normal' }}
+          OWNER_ID: 'ad00910a-1f73-4b0f-9eee-7d74c88e9b49'
+          TARGET_ACCOUNT_ID: ${{ inputs.target_account_id || '' }}
+          BUY_SP_COUNT: ${{ inputs.buy_sp_count || '0' }}
+          BUY_GOLD_COUNT: ${{ inputs.buy_gold_count || '0' }}
+          DAILY_EVENT_IDS: ${{ inputs.daily_event_ids || '' }}
+          FORCE_PLUNDER: ${{ inputs.force_plunder && '1' || '0' }}
+          SWEEP_TASKS: ${{ inputs.sweep_tasks || '' }}
+        run: node main.js

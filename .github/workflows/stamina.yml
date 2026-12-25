@@ -60,6 +60,9 @@ on:
 jobs:
   check:
     runs-on: ubuntu-latest
+    concurrency:
+      group: acc-${{ inputs.target_account_id || 'cron-owner1' }}
+      cancel-in-progress: false
     steps:
       - name: Tải code từ repo
         uses: actions/checkout@v4
@@ -77,6 +80,7 @@ jobs:
           GAME_USER: ${{ secrets.GAME_USER }}
           GAME_PASS: ${{ secrets.GAME_PASS }}
           RUN_MODE: ${{ inputs.mode || 'normal' }}
+          OWNER_ID: '7085e869-b076-4b8c-8207-56099b62d5d4'
           TARGET_ACCOUNT_ID: ${{ inputs.target_account_id || '' }}
           BUY_SP_COUNT: ${{ inputs.buy_sp_count || '0' }}
           BUY_GOLD_COUNT: ${{ inputs.buy_gold_count || '0' }}
