@@ -26,6 +26,7 @@ on:
           - sweep_vi_thu
           - sweep_tranh_ba
           - ninja_mission
+          - lucky_wheel
         default: normal
       target_account_id:
         description: 'ID tài khoản cần chạy (để trống = chạy tất cả acc đang bật)'

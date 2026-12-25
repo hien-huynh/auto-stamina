@@ -6,6 +6,7 @@ const { runHuntTargetsAndDefaults } = require("./tasks/huntFragments");
 const { runPriorityUpgradeHeroQueue } = require("./tasks/upgradeHero");
 const { SECTION_DELAY_MS, runSweepTask, fetchDailyActivitiesStats } = require("./tasks/sweepDaily");
 const { parseMissionOptions, runNinjaMissionTask } = require("./tasks/ninjaMission");
+const { parseLuckyOptions, runLuckyWheelTask } = require("./tasks/luckyWheel");
 const { fetchDailyWelfare, claimDailyWelfare, claimDailyFreeSp, tryAutoClaimDailyFreeSp } = require("./tasks/dailyWelfare");
 
 function formatArenaStatsNote(arenaStats, modes = ["normal", "limited", "kage"]) {
@@ -366,6 +367,34 @@ async function runAccountSession(account, configs, sbCatalogMap, runOpts = {}) {
                 summary: arenaRes.summary + freeSpNote + arenaCountNote
             });
             console.log(`\n=== HOÀN TẤT ĐẤU TRƯỜNG CỦA [${label}]: ${arenaRes.summary}${arenaCountNote} ===`);
+            return;
+        }
+
+        // Chế độ Vòng Quay May Mắn (Rung Cây ID=9002, tab=2, 30 lượt/ngày, delay 1s)
+        if (runMode === "lucky_wheel") {
+            const lOpts = parseLuckyOptions(runOpts.sweepTasks);
+            const lOut = await runLuckyWheelTask(client, configs, playerState, account, lOpts);
+            playerState = lOut.playerState || playerState;
+            spAfter = playerState.sp;
+            await supabase.updateAccountSnapshot(account.id, {
+                last_sp: playerState.sp,
+                last_gold: playerState.gold,
+                last_stone: playerState.stone,
+                last_lucky_spin: lOut.luckySnapshot
+            });
+            await supabase.insertRunLog({
+                account_id: account.id || null,
+                account_label: label,
+                server_id: serverId || null,
+                started_at: startedAt,
+                finished_at: new Date().toISOString(),
+                sp_before: spBefore,
+                sp_after: spAfter,
+                collected: [],
+                status: "success",
+                summary: lOut.summary + freeSpNote
+            });
+            console.log(`\n=== HOÀN TẤT VÒNG QUAY CỦA [${label}]: ${lOut.summary} ===`);
             return;
         }
 
