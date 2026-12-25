@@ -79,6 +79,9 @@ async function loadGameConfigs() {
     const chapterMap = Object.create(null);
     for (const ch of (raw.chapter || [])) chapterMap[Number(ch.id)] = ch;
 
+    const taskMap = Object.create(null);
+    for (const tk of (raw.task || [])) taskMap[Number(tk.id)] = tk;
+
     const globalVarMap = Object.create(null);
     for (const gv of (raw.global_var || [])) {
         if (gv && gv.k) globalVarMap[String(gv.k)] = gv.v_string;
@@ -140,6 +143,7 @@ async function loadGameConfigs() {
         equipMap,
         itemMap,
         chapterMap,
+        taskMap,
         globalVarMap,
         levelMap,
         heroLevelMap,

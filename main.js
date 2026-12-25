@@ -5,6 +5,7 @@ const { fetchArenaDailyStats, fetchArenaTop20Data, runAutoArena, runAutoArenaAll
 const { runHuntTargetsAndDefaults } = require("./tasks/huntFragments");
 const { runPriorityUpgradeHeroQueue } = require("./tasks/upgradeHero");
 const { SECTION_DELAY_MS, runSweepTask } = require("./tasks/sweepDaily");
+const { parseMissionOptions, runNinjaMissionTask } = require("./tasks/ninjaMission");
 const { fetchDailyWelfare, claimDailyWelfare, claimDailyFreeSp, tryAutoClaimDailyFreeSp } = require("./tasks/dailyWelfare");
 
 function formatArenaStatsNote(arenaStats, modes = ["normal", "limited", "kage"]) {
@@ -361,6 +362,30 @@ async function runAccountSession(account, configs, sbCatalogMap, runOpts = {}) {
                 summary: arenaRes.summary + freeSpNote + arenaCountNote
             });
             console.log(`\n=== HOÀN TẤT ĐẤU TRƯỜNG CỦA [${label}]: ${arenaRes.summary}${arenaCountNote} ===`);
+            return;
+        }
+
+        // Chế độ Nhiệm Vụ Ninja (chỉ vượt ải A/S, tùy chọn làm mới Vàng/KC & số ải 1..25)
+        if (runMode === "ninja_mission") {
+            const mOpts = parseMissionOptions(runOpts.sweepTasks);
+            const mOut = await runNinjaMissionTask(client, configs, playerState, heros, mOpts);
+            playerState = mOut.playerState || playerState;
+            spAfter = playerState.sp;
+            await refreshLatestHeros();
+            await syncAccountSnapshot(client, account, configs, playerState, null, true, null, null, getHerosSnap(), heros, getBattleData());
+            await supabase.insertRunLog({
+                account_id: account.id || null,
+                account_label: label,
+                server_id: serverId || null,
+                started_at: startedAt,
+                finished_at: new Date().toISOString(),
+                sp_before: spBefore,
+                sp_after: spAfter,
+                collected: [],
+                status: "success",
+                summary: mOut.summary + freeSpNote
+            });
+            console.log(`\n=== HOÀN TẤT NHIỆM VỤ NINJA CỦA [${label}]: ${mOut.summary} ===`);
             return;
         }
 
