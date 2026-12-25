@@ -1,6 +1,7 @@
-const { MIN_SP_TO_CONTINUE, sleep, randomDelayMs } = require("../core/gameClient");
+const { MIN_SP_TO_CONTINUE, sleep, randomDelayMs, buildSmartExpLineup } = require("../core/gameClient");
 
 const SYNC_EVERY_FRAGMENTS = 5;
+const REFRESH_EXP_TEAM_EVERY_WINS = 5;
 
 function resolveStageDiff(stageId, chapterMap) {
     const ch = chapterMap[Number(stageId)];
@@ -52,6 +53,8 @@ async function huntTargetAcrossStages({
     minDrop = 1,
     playerState,
     lineupCsv,
+    getLineupCsv,
+    onRefreshExpTeam,
     configs,
     ownedItems,
     ownedEquips,
@@ -70,6 +73,7 @@ async function huntTargetAcrossStages({
     let gained = 0;
     let probes = 0;
     let refreshCount = 0;
+    let winsSinceExpRefresh = 0;
     const maxProbes = 400;
     const pacer = {
         wait: () => sleep(randomDelayMs(1000, 3000))
@@ -172,9 +176,10 @@ async function huntTargetAcrossStages({
 
         const isNormal = (diff === 1 || diff === 2 || diff === 3 || diff === 16);
         const beforeCmd = isNormal ? "BeforeFight" : "BeforeSpecialFight";
+        const activeLineupCsv = (typeof getLineupCsv === "function" ? getLineupCsv() : lineupCsv) || lineupCsv;
 
         probes++;
-        const bRes = await client.postRpc(beforeCmd, [pickedStage, diff, lineupCsv, ""]);
+        const bRes = await client.postRpc(beforeCmd, [pickedStage, diff, activeLineupCsv, ""]);
         if (!bRes.ok || !bRes.data || !bRes.data.sign) {
             exhausted[String(pickedStage)] = true;
             console.log(`[NEXT-STAGE] Ải ${pickedStage} (${ch.name}) hết lượt/bị khóa (${bRes.error || "lỗi"}) -> Chuyển sang ải khác.`);
@@ -211,6 +216,7 @@ async function huntTargetAcrossStages({
         }
 
         gained += matchedQty;
+        winsSinceExpRefresh++;
         playerState.sp = Math.max(0, playerState.sp - spCost);
         if (isEquipDirect) {
             ownedEquips[targetItemId] = (ownedEquips[targetItemId] || 0) + matchedQty;
@@ -219,6 +225,10 @@ async function huntTargetAcrossStages({
         }
 
         console.log(`[DROP-OK] Ải ${pickedStage} (${ch.name}): +${matchedQty} (ID=${targetItemId}) | Tiến độ: ${gained}/${needQty} | SP còn ~${playerState.sp}`);
+        if (winsSinceExpRefresh >= REFRESH_EXP_TEAM_EVERY_WINS && typeof onRefreshExpTeam === "function") {
+            winsSinceExpRefresh = 0;
+            await onRefreshExpTeam();
+        }
         if (typeof onProgress === "function") {
             await onProgress({
                 gained,
@@ -242,6 +252,7 @@ async function runHuntTargetsAndDefaults({
     sbCatalogMap,
     supabase,
     playerState,
+    heros = [],
     lineupCsv,
     ownedItems,
     ownedEquips,
@@ -250,6 +261,53 @@ async function runHuntTargetsAndDefaults({
     const label = account.label || account.game_user || "Standalone";
     let stopAll = false;
     let spAfter = playerState.sp;
+
+    const preferredExpIds = Array.isArray(account && account.exp_hero_ids)
+        ? account.exp_hero_ids.map((id) => Number(id) || 0).filter(Boolean).slice(0, 5)
+        : [];
+    let currentHeros = Array.isArray(heros) ? heros : [];
+    let activeLineupCsv = lineupCsv;
+    let lastLoggedLineup = "";
+
+    function computeActiveExpLineup(reasonLabel = "Khởi tạo") {
+        if (!currentHeros.length) return activeLineupCsv;
+        const res = buildSmartExpLineup(currentHeros, {
+            teamLv: playerState.teamLv,
+            heroLevelMap: configs.heroLevelMap,
+            heroMap: configs.heroMap,
+            preferredIds: preferredExpIds
+        });
+        if (res.lineupCsv) {
+            activeLineupCsv = res.lineupCsv;
+        }
+        if (activeLineupCsv && activeLineupCsv !== lastLoggedLineup) {
+            lastLoggedLineup = activeLineupCsv;
+            const teamNames = res.picked.map((h) => {
+                const hid = Number(h.hero_id || h.id) || 0;
+                const nm = (configs.heroMap && configs.heroMap[hid] && configs.heroMap[hid].name) || `Hero_${hid}`;
+                return `${nm}(Lv.${Number(h.lv || h.level) || 0})`;
+            });
+            const skipNote = res.skippedFull.length > 0 ? ` | Bỏ qua FULL EXP: ${res.skippedFull.join(", ")}` : "";
+            const prefNote = preferredExpIds.length > 0 ? ` | Hàng đợi EXP: ${preferredExpIds.length} tướng` : "";
+            console.log(`[EXP-TEAM] (${reasonLabel} • Team Lv.${playerState.teamLv}${prefNote}) Đội hình săn mảnh: ${teamNames.join(", ")}${skipNote}`);
+        }
+        return activeLineupCsv;
+    }
+
+    async function refreshHerosAndExpLineup(reasonLabel = "Cập nhật EXP") {
+        try {
+            const hRes = await client.postRpc("GetHeros", []);
+            if (hRes.ok && hRes.data && hRes.data.heros) {
+                const fresh = Object.values(hRes.data.heros).filter(Boolean);
+                if (fresh.length > 0) {
+                    currentHeros = fresh;
+                }
+            }
+        } catch (_e) {}
+        return computeActiveExpLineup(reasonLabel);
+    }
+
+    computeActiveExpLineup("Bắt đầu săn mảnh");
 
     // 1. Săn các mục tiêu chính từ Website (cập nhật mỗi 5 mảnh)
     if (supabase.hasConfig() && account.id) {
@@ -291,7 +349,9 @@ async function runHuntTargetsAndDefaults({
                     needQty: missing,
                     minDrop,
                     playerState,
-                    lineupCsv,
+                    lineupCsv: activeLineupCsv,
+                    getLineupCsv: () => activeLineupCsv,
+                    onRefreshExpTeam: () => refreshHerosAndExpLineup("Đổi tướng FULL EXP"),
                     configs,
                     ownedItems,
                     ownedEquips,
@@ -328,6 +388,7 @@ async function runHuntTargetsAndDefaults({
                     stopAll = true;
                     break;
                 }
+                await refreshHerosAndExpLineup(`Sau mục tiêu [${fragName}]`);
             }
         }
     }
@@ -360,7 +421,9 @@ async function runHuntTargetsAndDefaults({
                     needQty: 9999,
                     minDrop,
                     playerState,
-                    lineupCsv,
+                    lineupCsv: activeLineupCsv,
+                    getLineupCsv: () => activeLineupCsv,
+                    onRefreshExpTeam: () => refreshHerosAndExpLineup("Đổi tướng FULL EXP"),
                     configs,
                     ownedItems,
                     ownedEquips,
@@ -384,6 +447,7 @@ async function runHuntTargetsAndDefaults({
                     stopAll = true;
                     break;
                 }
+                await refreshHerosAndExpLineup(`Sau mảnh mặc định [${fragName}]`);
             }
         }
     }

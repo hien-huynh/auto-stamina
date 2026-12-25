@@ -18,7 +18,7 @@ function formatArenaStatsNote(arenaStats, modes = ["normal", "limited", "kage"])
     return parts.length > 0 ? ` | ${parts.join(", ")}` : "";
 }
 
-function buildHerosSnapshot(heros, ownedItems = {}, ownedEquips = {}) {
+function buildHerosSnapshot(heros, ownedItems = {}, ownedEquips = {}, heroLevelMap = {}) {
     const compactItems = Object.create(null);
     for (const k of Object.keys(ownedItems || {})) {
         const amt = Number(ownedItems[k]) || 0;
@@ -29,19 +29,24 @@ function buildHerosSnapshot(heros, ownedItems = {}, ownedEquips = {}) {
         const amt = Number(ownedEquips[k]) || 0;
         if (amt > 0) compactEquips[k] = amt;
     }
-    const list = (Array.isArray(heros) ? heros : []).map((h) => ({
-        id: Number(h.hero_id || h.id) || 0,
-        lv: Number(h.lv || h.level) || 1,
-        q: Number(h.quality) || 1,
-        eq: [
-            Number(h.equip_1) ? 1 : 0,
-            Number(h.equip_2) ? 1 : 0,
-            Number(h.equip_3) ? 1 : 0,
-            Number(h.equip_4) ? 1 : 0,
-            Number(h.equip_5) ? 1 : 0,
-            Number(h.equip_6) ? 1 : 0
-        ]
-    })).filter((x) => x.id > 0);
+    const list = (Array.isArray(heros) ? heros : []).map((h) => {
+        const lv = Number(h.lv || h.level) || 1;
+        return {
+            id: Number(h.hero_id || h.id) || 0,
+            lv,
+            exp: Number(h.exp) || 0,
+            maxExp: Number(heroLevelMap && heroLevelMap[lv]) || 0,
+            q: Number(h.quality) || 1,
+            eq: [
+                Number(h.equip_1) ? 1 : 0,
+                Number(h.equip_2) ? 1 : 0,
+                Number(h.equip_3) ? 1 : 0,
+                Number(h.equip_4) ? 1 : 0,
+                Number(h.equip_5) ? 1 : 0,
+                Number(h.equip_6) ? 1 : 0
+            ]
+        };
+    }).filter((x) => x.id > 0);
 
     return {
         heros: list,
@@ -141,7 +146,7 @@ async function runAccountSession(account, configs, sbCatalogMap, runOpts = {}) {
         spAfter = playerState.sp;
 
         const { heros, lineupCsv, ownedItems, ownedEquips, herosObj, bagData } = await client.fetchHerosAndBag();
-        const getHerosSnap = () => buildHerosSnapshot(heros, ownedItems, ownedEquips);
+        const getHerosSnap = () => buildHerosSnapshot(heros, ownedItems, ownedEquips, configs.heroLevelMap);
         const getBattleData = () => ({ playerAttr: playerState.rawAttr, herosObj, bagData });
         const initSync = await syncAccountSnapshot(client, account, configs, playerState, null, runMode === "check_sp", null, null, getHerosSnap(), heros, getBattleData());
         let spBuyStatus = initSync.spBuyStatus;
@@ -432,6 +437,7 @@ async function runAccountSession(account, configs, sbCatalogMap, runOpts = {}) {
             sbCatalogMap,
             supabase,
             playerState,
+            heros,
             lineupCsv,
             ownedItems,
             ownedEquips,

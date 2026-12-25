@@ -96,6 +96,14 @@ async function loadGameConfigs() {
         }
     }
 
+    const heroLevelMap = Object.create(null);
+    for (const hl of (raw.hero_level || [])) {
+        const l = Number(hl.level) || 0;
+        if (l > 0) {
+            heroLevelMap[l] = Number(hl.upg_exp) || 0;
+        }
+    }
+
     const spBuyTiers = (raw.goods2 || [])
         .filter((g) => Number(g.id) === 1001)
         .map((g) => ({
@@ -124,6 +132,7 @@ async function loadGameConfigs() {
         chapterMap,
         globalVarMap,
         levelMap,
+        heroLevelMap,
         spBuyTiers,
         goldBuyTiers,
         rawText,
@@ -142,6 +151,123 @@ function buildLineupCsv(sortedHeros) {
         if (ids.length >= 5) break;
     }
     return ids.join(",");
+}
+
+function isHeroExpFull(hero, teamLv = 0, heroLevelMap = {}) {
+    if (!hero) return false;
+    const tLv = Number(teamLv) || 0;
+    if (tLv <= 0) return false;
+    const lv = Number(hero.lv || hero.level) || 0;
+    if (lv < tLv) return false;
+    const exp = Number(hero.exp) || 0;
+    const maxExp = Number(heroLevelMap && heroLevelMap[lv]) || 0;
+    if (maxExp > 0) return exp >= maxExp;
+    return true;
+}
+
+// Xếp đội hình 5 tướng tối ưu nhận EXP (tham khảo cơ chế smart EXP swap của NRO_ALL_IN_ONE_TOOL):
+// 1. Ưu tiên danh sách tướng nhận EXP do người dùng chọn (nếu chưa FULL EXP).
+// 2. Các slot còn trống (hoặc tướng đã FULL EXP) sẽ tự động điền tướng chưa FULL có cấp gần Team Lv nhất.
+// 3. Nếu toàn bộ tướng đã FULL EXP thì fallback về danh sách ưu tiên / top tướng mạnh nhất.
+function buildSmartExpLineup(heros, { teamLv = 0, heroLevelMap = {}, heroMap = {}, preferredIds = [] } = {}) {
+    const list = Array.isArray(heros) ? heros.filter(Boolean) : [];
+    if (list.length === 0) {
+        return { lineupCsv: "", picked: [], skippedFull: [], autoFilled: [] };
+    }
+
+    const byId = Object.create(null);
+    for (const h of list) {
+        const hid = Number(h.hero_id || h.id) || 0;
+        if (hid > 0) byId[hid] = h;
+    }
+
+    const getName = (h) => {
+        const hid = Number(h.hero_id || h.id) || 0;
+        return (heroMap && heroMap[hid] && heroMap[hid].name) || `Hero_${hid}`;
+    };
+
+    const used = Object.create(null);
+    const picked = [];
+    const skippedFull = [];
+    const autoFilled = [];
+
+    const cleanPref = [];
+    const seenPref = Object.create(null);
+    for (const rawId of (Array.isArray(preferredIds) ? preferredIds : [])) {
+        const hid = Number(rawId) || 0;
+        if (hid > 0 && !seenPref[hid]) {
+            seenPref[hid] = true;
+            cleanPref.push(hid);
+        }
+    }
+
+    // 1. Chọn trước các tướng trong hàng đợi nhận EXP nếu chưa FULL EXP
+    for (const hid of cleanPref) {
+        if (picked.length >= 5) break;
+        const h = byId[hid];
+        if (!h) continue;
+        if (isHeroExpFull(h, teamLv, heroLevelMap)) {
+            skippedFull.push(`${getName(h)}(Lv.${Number(h.lv || h.level) || 0} FULL)`);
+            continue;
+        }
+        picked.push(h);
+        used[hid] = true;
+    }
+
+    // 2. Điền các slot còn trống bằng tướng chưa FULL EXP có cấp gần nhất với Team Lv
+    if (picked.length < 5) {
+        const targetLv = Number(teamLv) || 999;
+        const candidates = list
+            .filter((h) => {
+                const hid = Number(h.hero_id || h.id) || 0;
+                if (!hid || used[hid]) return false;
+                return !isHeroExpFull(h, teamLv, heroLevelMap);
+            })
+            .sort((a, b) => {
+                const lvA = Number(a.lv || a.level) || 0;
+                const lvB = Number(b.lv || b.level) || 0;
+                const distA = Math.abs(targetLv - lvA);
+                const distB = Math.abs(targetLv - lvB);
+                if (distA !== distB) return distA - distB;
+                if (lvB !== lvA) return lvB - lvA;
+                const qDiff = (Number(b.quality) || 0) - (Number(a.quality) || 0);
+                if (qDiff !== 0) return qDiff;
+                return (Number(b.exp) || 0) - (Number(a.exp) || 0);
+            });
+
+        for (const cand of candidates) {
+            if (picked.length >= 5) break;
+            const hid = Number(cand.hero_id || cand.id) || 0;
+            picked.push(cand);
+            used[hid] = true;
+            autoFilled.push(`${getName(cand)}(Lv.${Number(cand.lv || cand.level) || 0})`);
+        }
+    }
+
+    // 3. Fallback nếu tất cả tướng đã FULL EXP -> bù lại từ hàng đợi ưu tiên rồi đến top tướng mạnh nhất
+    if (picked.length < 5) {
+        for (const hid of cleanPref) {
+            if (picked.length >= 5) break;
+            const h = byId[hid];
+            if (h && !used[hid]) {
+                picked.push(h);
+                used[hid] = true;
+            }
+        }
+    }
+    if (picked.length < 5) {
+        for (const h of list) {
+            if (picked.length >= 5) break;
+            const hid = Number(h.hero_id || h.id) || 0;
+            if (hid && !used[hid]) {
+                picked.push(h);
+                used[hid] = true;
+            }
+        }
+    }
+
+    const lineupCsv = picked.map((h) => Number(h.hero_id || h.id)).filter(Boolean).join(",");
+    return { lineupCsv, picked, skippedFull, autoFilled };
 }
 
 function createGameClient({ username, password, serverId = 0, nrb = DEFAULT_CLIENT_NRB } = {}) {
@@ -442,5 +568,7 @@ module.exports = {
     randomDelayMs,
     getVietnamTimeInfo,
     loadGameConfigs,
+    isHeroExpFull,
+    buildSmartExpLineup,
     createGameClient
 };
