@@ -145,9 +145,32 @@ async function runAccountSession(account, configs, sbCatalogMap, runOpts = {}) {
         spBefore = playerState.sp;
         spAfter = playerState.sp;
 
-        const { heros, lineupCsv, ownedItems, ownedEquips, herosObj, bagData } = await client.fetchHerosAndBag();
+        const initBag = await client.fetchHerosAndBag();
+        let heros = initBag.heros;
+        let herosObj = initBag.herosObj;
+        const { lineupCsv, ownedItems, ownedEquips, bagData } = initBag;
         const getHerosSnap = () => buildHerosSnapshot(heros, ownedItems, ownedEquips, configs.heroLevelMap);
         const getBattleData = () => ({ playerAttr: playerState.rawAttr, herosObj, bagData });
+        const refreshLatestHeros = async () => {
+            try {
+                const hRes = await client.postRpc("GetHeros", []);
+                if (hRes.ok && hRes.data && hRes.data.heros) {
+                    const fresh = Object.values(hRes.data.heros)
+                        .filter(Boolean)
+                        .sort((a, b) => {
+                            const lvDiff = (Number(b.lv) || 0) - (Number(a.lv) || 0);
+                            if (lvDiff !== 0) return lvDiff;
+                            const qDiff = (Number(b.quality) || 0) - (Number(a.quality) || 0);
+                            if (qDiff !== 0) return qDiff;
+                            return (Number(b.exp) || 0) - (Number(a.exp) || 0);
+                        });
+                    if (fresh.length > 0) {
+                        heros = fresh;
+                        herosObj = hRes.data.heros;
+                    }
+                }
+            } catch (_e) {}
+        };
         const initSync = await syncAccountSnapshot(client, account, configs, playerState, null, runMode === "check_sp", null, null, getHerosSnap(), heros, getBattleData());
         let spBuyStatus = initSync.spBuyStatus;
         let goldBuyStatus = initSync.goldBuyStatus;
@@ -293,7 +316,8 @@ async function runAccountSession(account, configs, sbCatalogMap, runOpts = {}) {
             }
 
             spAfter = playerState.sp;
-            const endSync = await syncAccountSnapshot(client, account, configs, playerState, null, true, null, null, null, heros, getBattleData());
+            await refreshLatestHeros();
+            const endSync = await syncAccountSnapshot(client, account, configs, playerState, null, true, null, null, getHerosSnap(), heros, getBattleData());
             const arenaCountNote = formatArenaStatsNote(endSync.arenaStats, arenaModes);
             const finalSummary = (summaryParts.join(" | ") || "Không có mục nào được chọn") + freeSpNote + arenaCountNote;
             await supabase.insertRunLog({
@@ -320,7 +344,8 @@ async function runAccountSession(account, configs, sbCatalogMap, runOpts = {}) {
             const arenaRes = await runAutoArena(client, heros, configs.heroMap, modes);
             playerState = await client.fetchPlayerState();
             spAfter = playerState.sp;
-            const endSync = await syncAccountSnapshot(client, account, configs, playerState, null, true, null, null, null, heros, getBattleData());
+            await refreshLatestHeros();
+            const endSync = await syncAccountSnapshot(client, account, configs, playerState, null, true, null, null, getHerosSnap(), heros, getBattleData());
             const arenaCountNote = formatArenaStatsNote(endSync.arenaStats, modes);
             await supabase.insertRunLog({
                 account_id: account.id || null,
@@ -343,7 +368,8 @@ async function runAccountSession(account, configs, sbCatalogMap, runOpts = {}) {
             const sweepOut = await runSweepTask(client, configs, playerState, runMode, ownedItems);
             playerState = sweepOut.playerState || playerState;
             spAfter = playerState.sp;
-            await syncAccountSnapshot(client, account, configs, playerState, null, true);
+            await refreshLatestHeros();
+            await syncAccountSnapshot(client, account, configs, playerState, null, true, null, null, getHerosSnap(), heros, getBattleData());
             await supabase.insertRunLog({
                 account_id: account.id || null,
                 account_label: label,
@@ -446,6 +472,7 @@ async function runAccountSession(account, configs, sbCatalogMap, runOpts = {}) {
         playerState = huntOut.playerState || playerState;
         spAfter = huntOut.spAfter;
 
+        await refreshLatestHeros();
         const endSync = await syncAccountSnapshot(client, account, configs, playerState, null, includeArenaStatsInSummary || autoClaimedFreeSp, null, null, getHerosSnap(), heros, getBattleData());
         const arenaCountsNote = includeArenaStatsInSummary ? formatArenaStatsNote(endSync.arenaStats, ["normal", "limited", "kage"]) : "";
 
