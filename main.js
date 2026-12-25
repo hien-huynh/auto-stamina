@@ -4,7 +4,7 @@ const { runAutoOccupyBoneTreasureIf1AM, runAutoPlunderTreasureAt9AM } = require(
 const { fetchArenaDailyStats, fetchArenaTop20Data, runAutoArena, runAutoArenaAll3 } = require("./tasks/arena");
 const { runHuntTargetsAndDefaults } = require("./tasks/huntFragments");
 const { runPriorityUpgradeHeroQueue } = require("./tasks/upgradeHero");
-const { SECTION_DELAY_MS, runSweepTask } = require("./tasks/sweepDaily");
+const { SECTION_DELAY_MS, runSweepTask, fetchDailyActivitiesStats } = require("./tasks/sweepDaily");
 const { parseMissionOptions, runNinjaMissionTask } = require("./tasks/ninjaMission");
 const { fetchDailyWelfare, claimDailyWelfare, claimDailyFreeSp, tryAutoClaimDailyFreeSp } = require("./tasks/dailyWelfare");
 
@@ -83,6 +83,10 @@ async function syncAccountSnapshot(client, account, configs, playerState, spBuyS
     let dailyWelfare = prefetchedDailyWelfare;
     if (includeFullStats) {
         arenaStats = await fetchArenaDailyStats(client);
+        const activitiesStats = await fetchDailyActivitiesStats(client, configs, playerState);
+        if (arenaStats && activitiesStats) {
+            arenaStats.activities = activitiesStats;
+        }
         payload.last_arena_stats = arenaStats;
         if (!dailyWelfare) {
             dailyWelfare = await fetchDailyWelfare(client, configs, playerState);

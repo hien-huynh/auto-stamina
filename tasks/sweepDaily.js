@@ -687,6 +687,93 @@ async function runSweepTask(client, configs, playerState, mode, ownedItems = nul
     };
 }
 
+async function fetchDailyActivitiesStats(client, configs, playerState) {
+    const chapterMap = (configs && configs.chapterMap) || {};
+    const taskMap = (configs && configs.taskMap) || {};
+    const gv = (configs && configs.globalVarMap) || {};
+    const maxGoldRefresh = Number(gv.TASK_GOLD_REFRESH_PER_DAY_COUNT) || 20;
+
+    try {
+        const [
+            serverClock,
+            dailyRes,
+            ev5, ev4, ev8,
+            m5, m4, m8,
+            dgReset,
+            nfRes,
+            taskRes
+        ] = await Promise.all([
+            fetchServerClock(client),
+            client.postRpc("DailyInfo", []),
+            client.postRpc("HasSepcialChapterOpenInEvent", [5]),
+            client.postRpc("HasSepcialChapterOpenInEvent", [4]),
+            client.postRpc("HasSepcialChapterOpenInEvent", [8]),
+            client.postRpc("GetChapterPerDayCountMulti", [5]),
+            client.postRpc("GetChapterPerDayCountMulti", [4]),
+            client.postRpc("GetChapterPerDayCountMulti", [8]),
+            client.postRpc("DailyGet", ["NINJA_FIGHT_RESET_COUNT"]),
+            client.postRpc("NinjaFightInfo", []),
+            client.postRpc("TaskInfo", [])
+        ]);
+
+        const dailyCount = (dailyRes.ok && dailyRes.data && dailyRes.data.dailyCount) || {};
+        const calcZone = (groups, diffCode, evRes, mRes) => {
+            const hasEvent = Boolean(evRes && evRes.ok && evRes.data && evRes.data.hasOpenInEvent);
+            const mult = ((mRes && mRes.ok && mRes.data && mRes.data.multi !== undefined) ? (Number(mRes.data.multi) || 0) : 0) + 1;
+            let used = 0;
+            let total = 0;
+            for (const grp of groups) {
+                const firstCfg = chapterMap[grp.firstStageId];
+                if (!firstCfg) continue;
+                if (!isZoneOpenToday(firstCfg.open_weekday, serverClock, hasEvent)) continue;
+                const basePerDay = Number(firstCfg.per_day_count) || 0;
+                const perDay = (playerState.vipLv >= 4 && diffCode === 5) ? (basePerDay + 1) : basePerDay;
+                const maxTurns = perDay * mult;
+                const usedTurns = Math.min(maxTurns, Number(dailyCount[`CHAPTER_DIFFICULT_${grp.prefix}`]) || 0);
+                used += usedTurns;
+                total += maxTurns;
+            }
+            return { used, total };
+        };
+
+        const san_bat = calcZone(SAN_BAT_GROUPS, 5, ev5, m5);
+        const thi_luyen = calcZone(THI_LUYEN_GROUPS, 4, ev4, m4);
+        const vi_thu = calcZone(VI_THU_GROUPS, 8, ev8, m8);
+
+        const resetUsed = (dgReset.ok && dgReset.data && dgReset.data.value !== undefined)
+            ? (Number(dgReset.data.value) || 0)
+            : 0;
+        const remainReset = Math.max(0, 1 - resetUsed);
+        const waves = (nfRes.ok && nfRes.data && Array.isArray(nfRes.data.fightWaves)) ? nfRes.data.fightWaves : [];
+        const wavesDone = waves.filter((w) => w && Number(w.is_win) === 1).length;
+        const tranh_ba = { wavesDone, totalWaves: 15, remainReset };
+
+        const tData = (taskRes.ok && taskRes.data) || {};
+        const tId = Number(tData.task_id) || 0;
+        const tCfg = taskMap[tId] || null;
+        const ninja_mission = {
+            todayCount: Number(tData.today_count) || 0,
+            totalCount: Number(tData.total_count) || 25,
+            goldRefreshCount: Number(tData.gold_refresh_count) || 0,
+            maxGoldRefresh,
+            taskLv: Number(tCfg && tCfg.lv) || 0,
+            taskName: (tCfg && tCfg.name) || ""
+        };
+
+        return {
+            san_bat,
+            thi_luyen,
+            vi_thu,
+            tranh_ba,
+            ninja_mission,
+            updated_at: new Date().toISOString()
+        };
+    } catch (err) {
+        console.log(`[ACTIVITY-STATS] Không lấy được số lượt hoạt động ngày: ${err.message}`);
+        return null;
+    }
+}
+
 module.exports = {
     SWEEP_ACTION_DELAY_MS,
     SECTION_DELAY_MS,
@@ -694,5 +781,6 @@ module.exports = {
     sweepThiLuyen,
     sweepViThu,
     sweepTranhBa,
-    runSweepTask
+    runSweepTask,
+    fetchDailyActivitiesStats
 };
