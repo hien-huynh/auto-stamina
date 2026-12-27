@@ -30,6 +30,7 @@ on:
           - lucky_wheel
           - ninja_school
           - afk_daily
+          - noel_event
         default: normal
       target_account_id:
         description: 'ID tài khoản cần chạy (để trống = chạy tất cả acc đang bật của User 2)'

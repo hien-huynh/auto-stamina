@@ -5,6 +5,7 @@ const { runHuntTargetsAndDefaults } = require("./huntFragments");
 const { runSweepTask, sweepStoryChaptersForDailyMissions } = require("./sweepDaily");
 const { runNinjaMissionTask } = require("./ninjaMission");
 const { runNinjaSchoolTask } = require("./ninjaSchool");
+const { NOEL_STATUS_PREFIX, runNoelEventTask } = require("./noelEvent");
 const {
     tryAutoClaimDailyFreeSp,
     fetchDailyWelfare,
@@ -40,6 +41,7 @@ const AFK_DEFAULT_CONFIG = {
     guildWar: true,
     crossBoss: true,
     huntFragments: true,  // Săn mảnh tự động lúc 19:15 (sau Chiến Bang), 21:15 (sau ĐT) và 23:15 (KHÔNG tự học thuật)
+    noelEvent: true,      // Sự kiện web Noel (Điểm danh +1 lượt, Chia sẻ FB +1 lượt, Điểm danh PASS WEB 14 ngày)
     autoClaim: true
 };
 
@@ -183,7 +185,8 @@ async function runAfkDailyForAccount({
     collectedMap = Object.create(null),
     afkConfig,
     slot = "auto",
-    arenaOptions = {}
+    arenaOptions = {},
+    noelFetchFn = null
 }) {
     const cfg = normalizeAfkConfig(afkConfig);
     const resolvedSlot = VALID_AFK_SLOTS.includes(slot) ? slot : resolveAfkSlotByVnTime();
@@ -197,6 +200,23 @@ async function runAfkDailyForAccount({
     console.log(`\n==================================================`);
     console.log(`[AFK-DAILY] Khởi chạy ${slotLabel} (slot=${resolvedSlot}) cho [${account && account.label ? account.label : "Account"}]`);
     console.log(`==================================================`);
+
+    // Helper: Sự kiện web Noel (Điểm danh +1 lượt, Chia sẻ FB +1 lượt không cần share thật, Điểm danh PASS WEB 14 ngày)
+    const runAfkNoelDaily = async () => {
+        if (!cfg.noelEvent) return null;
+        if (!account || !account.game_user || !account.game_pass) return null;
+        const out = await runNoelEventTask({
+            account,
+            configs,
+            playerState,
+            action: "daily_all",
+            fetchFn: typeof noelFetchFn === "function" ? noelFetchFn : fetch
+        });
+        if (out && out.snapshot && supabase && typeof supabase.upsertAppSetting === "function" && account.id) {
+            await supabase.upsertAppSetting(`${NOEL_STATUS_PREFIX}${account.id}`, out.snapshot);
+        }
+        return out && out.note ? { note: out.note } : null;
+    };
 
     // Helper: Săn mảnh mục tiêu & mảnh default (KHÔNG gọi upgradeHero -> tuyệt đối không tự học thuật cho ninja)
     const runAfkFragmentHunt = async () => {
@@ -256,14 +276,18 @@ async function runAfkDailyForAccount({
     }, notes);
 
     // =========================================================================
-    // CA 1: 07:20 VN — DỌN DAILY SÁNG
-    // Điểm danh -> Nhận sớm VIP/Thẻ -> Chiếm cứ điểm #3 -> Thuê lính (SAU cứ điểm)
+    // CA 1: 07:15 VN — DỌN DAILY SÁNG
+    // Điểm danh -> Sự kiện Noel (Điểm danh + Chia sẻ FB + PASS WEB) -> Nhận sớm VIP/Thẻ -> Chiếm cứ điểm #3 -> Thuê lính
     // -> Rương Đồng free #1 -> Mua SP 5/5 -> Nhận Phúc Lợi SP (kind=1020)
     // -> Càn quét tất cả (tự mua SP 1-lần-1) -> Nhiệm vụ Ninja 25/25 (Vàng -> KC, mua SP 1-lần-1)
     // -> Nhận thưởng NV & Phúc Lợi
     // =========================================================================
     if (resolvedSlot === "morning_daily") {
         await runStepSafe("Điểm danh", () => runDailySignIn(client), notes);
+
+        if (cfg.noelEvent) {
+            await runStepSafe("Sự kiện Noel", runAfkNoelDaily, notes);
+        }
 
         if (cfg.autoClaim) {
             await runStepSafe("Nhận sớm thẻ VIP", async () => {
@@ -541,8 +565,11 @@ async function runAfkDailyForAccount({
             await refreshOwnedItems();
         }
 
-        // 2. Kiểm tra Điểm danh hàng ngày
+        // 2. Kiểm tra Điểm danh hàng ngày & Sự kiện web Noel (Điểm danh + Chia sẻ FB + PASS WEB)
         await runStepSafe("Kiểm tra Điểm danh", () => runDailySignIn(client), notes);
+        if (cfg.noelEvent) {
+            await runStepSafe("Kiểm tra Sự kiện Noel", runAfkNoelDaily, notes);
+        }
 
         // 3. Kiểm tra Mua SP 5/5 -> nếu thiếu thì mua bù + nhận ngay Phúc Lợi SP (kind=1020)
         if (cfg.buySp5) {
