@@ -29,6 +29,7 @@ on:
           - ninja_mission
           - lucky_wheel
           - ninja_school
+          - afk_daily
         default: normal
       target_account_id:
         description: 'ID tài khoản cần chạy (để trống = chạy tất cả acc đang bật)'

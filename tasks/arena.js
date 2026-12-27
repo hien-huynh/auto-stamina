@@ -367,6 +367,8 @@ function formatArenaItemNote(label, res) {
     if (!res) return `${label}: lỗi`;
     if (res.ok) return `${label}: ${res.win ? "Thắng" : "Thua"}`;
     if (res.reason === "DAILY_20_DONE") return `${label}: đủ 20/20`;
+    if (res.reason === "BLACKOUT_SETTLEMENT") return `${label}: nghỉ tổng kết (20h-21h)`;
+    if (res.reason === "KAGE_CLOSED_NIGHT") return `${label}: đóng cửa (0h-8h)`;
     if (res.reason === "IN_COOLDOWN") return `${label}: CD ${res.remainCd || "?"}s`;
     if (res.reason === "BUY_TURN_FAILED") return `${label}: hết lượt`;
     return `${label}: bỏ qua (${res.reason || "lỗi"})`;
@@ -378,6 +380,23 @@ function getVnDateKey() {
     const m = String(vn.getUTCMonth() + 1).padStart(2, "0");
     const d = String(vn.getUTCDate()).padStart(2, "0");
     return `${y}-${m}-${d}`;
+}
+
+function getVnMinutesOfDay(nowMs = Date.now()) {
+    const vn = new Date(Number(nowMs) + 7 * 60 * 60 * 1000);
+    return vn.getUTCHours() * 60 + vn.getUTCMinutes();
+}
+
+// Khung giờ tổng kết đấu trường (20:00-21:00 VN, chừa biên an toàn 19:55-21:05 VN): cấm đánh CẢ 3 đấu trường
+function isArenaBlackoutWindow(nowMs = Date.now()) {
+    const mins = getVnMinutesOfDay(nowMs);
+    return mins >= (19 * 60 + 55) && mins <= (21 * 60 + 5);
+}
+
+// Khung giờ Lôi Đài Kage đóng cửa (00:00-08:00 VN, chừa biên an toàn tới 08:05 VN)
+function isKageClosedWindow(nowMs = Date.now()) {
+    const mins = getVnMinutesOfDay(nowMs);
+    return mins < (8 * 60 + 5);
 }
 
 // Đọc chính xác số trận đã đánh & số lượt còn lại hôm nay từ server game (kể cả khi người chơi tự vào game đánh tay)
@@ -468,13 +487,15 @@ async function fetchNormalDefenseIdsOnly(client, heros) {
     }
 }
 
-async function runAutoArena(client, heros, heroMap = null, selectedModes = ["normal", "limited", "kage"]) {
+async function runAutoArena(client, heros, heroMap = null, selectedModes = ["normal", "limited", "kage"], opts = {}) {
     const modeList = Array.isArray(selectedModes) && selectedModes.length > 0
         ? selectedModes.map((m) => String(m).trim().toLowerCase())
         : ["normal", "limited", "kage"];
     const wantNormal = modeList.includes("normal");
     const wantLimited = modeList.includes("limited");
     const wantKage = modeList.includes("kage");
+    const respectScheduleGuards = opts.respectScheduleGuards !== false;
+    const nowMs = Number(opts.nowMs) || Date.now();
 
     const modeNames = [
         wantNormal ? "Thường" : null,
@@ -482,8 +503,31 @@ async function runAutoArena(client, heros, heroMap = null, selectedModes = ["nor
         wantKage ? "Lôi Đài Kage" : null
     ].filter(Boolean);
 
+    if (respectScheduleGuards && isArenaBlackoutWindow(nowMs)) {
+        const results = [];
+        const detailParts = [];
+        if (wantNormal) {
+            const r = { mode: "normal", ok: false, reason: "BLACKOUT_SETTLEMENT" };
+            results.push(r);
+            detailParts.push(formatArenaItemNote("Thường", r));
+        }
+        if (wantLimited) {
+            const r = { mode: "limited", ok: false, reason: "BLACKOUT_SETTLEMENT" };
+            results.push(r);
+            detailParts.push(formatArenaItemNote("Giới hạn", r));
+        }
+        if (wantKage) {
+            const r = { mode: "kage", ok: false, reason: "BLACKOUT_SETTLEMENT" };
+            results.push(r);
+            detailParts.push(formatArenaItemNote("Kage", r));
+        }
+        const summary = `Đấu trường 0/${results.length} (Nghỉ tổng kết 20:00-21:00 VN) — ${detailParts.join(" | ")}`;
+        console.log(`\n[ARENA] ${summary}`);
+        return { fought: 0, wins: 0, totalModes: results.length, results, summary };
+    }
+
     console.log(`\n[ARENA] Bắt đầu đánh Đấu Trường (${modeNames.join(" / ")}) - Ưu tiên đội hình Thủ...`);
-    let serverSec = Math.floor(Date.now() / 1000);
+    let serverSec = Math.floor(nowMs / 1000);
     let dailyStats = null;
     try {
         [serverSec, dailyStats] = await Promise.all([
@@ -545,7 +589,12 @@ async function runAutoArena(client, heros, heroMap = null, selectedModes = ["nor
     }
 
     if (wantKage) {
-        if (isModeMaxed20("kage")) {
+        if (respectScheduleGuards && isKageClosedWindow(nowMs)) {
+            console.log("[ARENA-KAGE] Đang trong khung 00:00–08:05 VN (Lôi Đài Kage đóng cửa) -> Bỏ qua.");
+            const rKage = { mode: "kage", ok: false, reason: "KAGE_CLOSED_NIGHT" };
+            results.push(rKage);
+            detailParts.push(formatArenaItemNote("Kage", rKage));
+        } else if (isModeMaxed20("kage")) {
             console.log("[ARENA-KAGE] Đã đạt 20/20 trận hôm nay -> Bỏ qua.");
             const rKage = { mode: "kage", ok: false, reason: "DAILY_20_DONE" };
             results.push(rKage);
@@ -852,14 +901,134 @@ async function fetchArenaTop20Data(client, heros = [], playerState = null, extra
     };
 }
 
-async function runAutoArenaAll3(client, heros, heroMap = null) {
-    return runAutoArena(client, heros, heroMap, ["normal", "limited", "kage"]);
+async function runAutoArenaAll3(client, heros, heroMap = null, opts = {}) {
+    return runAutoArena(client, heros, heroMap, ["normal", "limited", "kage"], opts);
+}
+
+// Chạy nhiều vòng Đấu Trường trong cùng 1 phiên AFK (tự chờ hồi chiêu ~5 phút giữa các vòng, dừng ngay khi đủ 20/20 hoặc chạm giờ tổng kết 19:55-21:05 VN)
+async function runAutoArenaMultiRounds(client, heros, heroMap = null, options = {}) {
+    const requestedModes = Array.isArray(options.modes) && options.modes.length > 0
+        ? options.modes.map((m) => String(m).trim().toLowerCase())
+        : ["normal", "limited", "kage"];
+    const maxRounds = Math.max(1, Math.min(8, Number(options.maxRounds) || 3));
+    const maxCdWaitSec = Math.max(10, Number(options.maxCdWaitSec) || 330);
+    const cdPaddingSec = Math.max(0, Number(options.cdPaddingSec) || 6);
+    const respectScheduleGuards = options.respectScheduleGuards !== false;
+    const sleepFn = typeof options.sleepFn === "function" ? options.sleepFn : sleep;
+    const nowFn = typeof options.nowFn === "function" ? options.nowFn : (() => Date.now());
+
+    const TERMINAL_REASONS = new Set([
+        "DAILY_20_DONE",
+        "BUY_TURN_FAILED",
+        "NO_HERO",
+        "NO_ALLOWED_HERO",
+        "BLACKOUT_SETTLEMENT",
+        "KAGE_CLOSED_NIGHT"
+    ]);
+
+    let activeModes = requestedModes.slice();
+    let totalFought = 0;
+    let totalWins = 0;
+    let roundsRun = 0;
+
+    for (let round = 1; round <= maxRounds; round++) {
+        const curMs = nowFn();
+        if (respectScheduleGuards && isArenaBlackoutWindow(curMs)) {
+            console.log(`[ARENA-MULTI] Vòng ${round}/${maxRounds}: Đã vào khung nghỉ tổng kết (19:55–21:05 VN) -> Dừng an toàn.`);
+            break;
+        }
+        if (activeModes.length === 0) break;
+
+        console.log(`\n[ARENA-MULTI] === Vòng ${round}/${maxRounds} (${activeModes.join(", ")}) ===`);
+        const r = await runAutoArena(client, heros, heroMap, activeModes, {
+            respectScheduleGuards,
+            nowMs: curMs
+        });
+        roundsRun++;
+        totalFought += Number(r.fought) || 0;
+        totalWins += Number(r.wins) || 0;
+
+        // Lọc các chế độ còn đánh được ở vòng tiếp theo
+        const nextModes = [];
+        let maxRemainCd = 0;
+        let anyFought = false;
+        for (const item of (r.results || [])) {
+            if (!item || !item.mode) continue;
+            if (item.ok) {
+                anyFought = true;
+                nextModes.push(item.mode);
+            } else if (!TERMINAL_REASONS.has(item.reason)) {
+                if (item.reason === "IN_COOLDOWN") {
+                    maxRemainCd = Math.max(maxRemainCd, Number(item.remainCd) || 300);
+                    nextModes.push(item.mode);
+                } else if (item.reason === "INFO_ERR" || item.reason === "FIGHT_ERR") {
+                    nextModes.push(item.mode);
+                }
+            }
+        }
+
+        // Kiểm tra nhanh nếu tất cả chế độ còn lại đã chạm 20/20 ngay sau vòng này -> dừng sớm không chờ CD thừa!
+        let statsAfterRound = null;
+        if (nextModes.length > 0) {
+            try {
+                statsAfterRound = await fetchArenaDailyStats(client);
+                for (let i = nextModes.length - 1; i >= 0; i--) {
+                    const mk = nextModes[i];
+                    if (statsAfterRound && statsAfterRound[mk] && statsAfterRound[mk].ok && Number(statsAfterRound[mk].total) >= 20) {
+                        console.log(`[ARENA-MULTI] Chế độ [${mk}] vừa đạt 20/20 -> Không cần đánh thêm.`);
+                        nextModes.splice(i, 1);
+                    }
+                }
+            } catch (_e) {}
+        }
+
+        activeModes = nextModes;
+        if (activeModes.length === 0) {
+            console.log("[ARENA-MULTI] Tất cả các đấu trường khả dụng đã hoàn tất (hoặc đạt 20/20) -> Kết thúc sớm.");
+            break;
+        }
+
+        if (round < maxRounds) {
+            const rawWaitSec = anyFought
+                ? (300 + cdPaddingSec)
+                : ((maxRemainCd > 0 ? maxRemainCd : 300) + cdPaddingSec);
+            const waitSec = Math.min(maxCdWaitSec, Math.max(5, Math.ceil(rawWaitSec)));
+
+            if (respectScheduleGuards && isArenaBlackoutWindow(nowFn() + waitSec * 1000)) {
+                console.log(`[ARENA-MULTI] Chờ ${waitSec}s sẽ chạm khung tổng kết 19:55–21:05 VN -> Dừng sớm để an toàn.`);
+                break;
+            }
+            console.log(`[ARENA-MULTI] Chờ hồi chiêu ${waitSec}s trước vòng ${round + 1}/${maxRounds} (còn: ${activeModes.join(", ")})...`);
+            await sleepFn(waitSec * 1000);
+        }
+    }
+
+    let finalStats = null;
+    try {
+        finalStats = await fetchArenaDailyStats(client);
+    } catch (_e) {}
+
+    const statNote = finalStats
+        ? `Thường ${finalStats.normal.total}/20 | GH ${finalStats.limited.total}/20 | Kage ${finalStats.kage.total}/20`
+        : "";
+    const summary = `Đấu trường ${roundsRun} vòng: +${totalFought} trận (Thắng ${totalWins})${statNote ? ` [${statNote}]` : ""}`;
+    console.log(`[ARENA-MULTI] Hoàn tất: ${summary}`);
+    return {
+        fought: totalFought,
+        wins: totalWins,
+        roundsRun,
+        finalStats,
+        summary
+    };
 }
 
 module.exports = {
     parseHeroIdList,
+    isArenaBlackoutWindow,
+    isKageClosedWindow,
     fetchArenaDailyStats,
     fetchArenaTop20Data,
     runAutoArena,
-    runAutoArenaAll3
+    runAutoArenaAll3,
+    runAutoArenaMultiRounds
 };
