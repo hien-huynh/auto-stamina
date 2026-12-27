@@ -3,7 +3,6 @@ const { runAutoOccupyBoneTreasureIf1AM } = require("./treasure");
 const { runAutoArenaMultiRounds } = require("./arena");
 const { runSweepTask, sweepStoryChaptersForDailyMissions } = require("./sweepDaily");
 const { runNinjaMissionTask } = require("./ninjaMission");
-const { runLuckyWheelTask } = require("./luckyWheel");
 const { runNinjaSchoolTask } = require("./ninjaSchool");
 const {
     tryAutoClaimDailyFreeSp,
@@ -34,7 +33,6 @@ const AFK_DEFAULT_CONFIG = {
     sweepAll: true,
     ninjaMission25: true,
     school50: true,
-    luckyWheel30: true,
     freeBronzeBox: true,
     dailyMiscTasks: true, // Chiếm cứ điểm #3 + Thuê lính + Nâng 3 kỹ năng + 1 Xương nhỏ vĩ thú + Quét bù ải 22h
     arena20: true,
@@ -59,14 +57,14 @@ const VALID_AFK_SLOTS = [
 const AFK_SLOT_LABELS = {
     morning_daily: "Ca 07:15 (Dọn Daily Sáng)",
     gold_school_arena: "Ca 08:15 (Vàng + Bí Kíp + ĐT)",
-    boss_lucky_arena: "Ca 10:15 (Boss TG + Quay + ĐT)",
+    boss_lucky_arena: "Ca 10:15 (Boss TG + Rương + ĐT)",
     noon_sp_arena: "Ca 12:15 (SP 12h + Rương + ĐT)",
     afternoon_arena: "Ca 14:15 (Rương #5 + ĐT)",
     mid_afternoon_arena: "Ca 16:15 (Đấu Trường Chiều)",
     evening_sp_arena: "Ca 18:15 (SP 18h + ĐT)",
     guild_war_boss: "Ca 19:15 (Chiến Bang + Boss TG)",
     night_sp_arena: "Ca 21:15 (SP 21h + ĐT Tối)",
-    final_sweep: "Ca 22:15 (Chốt Sổ + Quét Bù + ĐT)"
+    final_sweep: "Ca 22:15 (Tổng Kiểm Tra & Chốt Sổ)"
 };
 
 function normalizeAfkConfig(raw) {
@@ -376,20 +374,11 @@ async function runAfkDailyForAccount({
     }
 
     // =========================================================================
-    // CA 3: 10:00 VN — RƯƠNG #3 + VÒNG QUAY 30/30 + BOSS THẾ GIỚI 5/5 + ĐT 3 VÒNG
+    // CA 3: 10:15 VN — RƯƠNG #3 + BOSS THẾ GIỚI 5/5 + ĐT 3 VÒNG (bỏ Vòng Quay)
     // =========================================================================
     else if (resolvedSlot === "boss_lucky_arena") {
         if (cfg.freeBronzeBox) {
             await runStepSafe("Rương đồng free", () => tryOpenOneFreeBronzeBox(client, configs), notes);
-        }
-
-        if (cfg.luckyWheel30) {
-            await runStepSafe("Vòng quay 30/30", async () => {
-                const lOut = await runLuckyWheelTask(client, configs, playerState, account, { count: 30 });
-                if (lOut && lOut.playerState) playerState = lOut.playerState;
-                if (lOut && lOut.luckySnapshot) luckySnapshot = lOut.luckySnapshot;
-                return lOut && lOut.spunCount > 0 ? { note: `Vòng quay +${lOut.spunCount} (${lOut.usedToday}/30)` } : null;
-            }, notes);
         }
 
         if (cfg.crossBoss) {
@@ -595,27 +584,17 @@ async function runAfkDailyForAccount({
             }, notes);
         }
 
-        // 11. Kiểm tra Vòng Quay May Mắn 30/30 (đọc trực tiếp số lượt đã quay từ PlayerLuckyInfo trên server!)
-        if (cfg.luckyWheel30) {
-            await runStepSafe("Kiểm tra Vòng quay 30/30", async () => {
-                const lOut = await runLuckyWheelTask(client, configs, playerState, account, { count: 30 });
-                if (lOut && lOut.playerState) playerState = lOut.playerState;
-                if (lOut && lOut.luckySnapshot) luckySnapshot = lOut.luckySnapshot;
-                return lOut && lOut.spunCount > 0 ? { note: `Bù Vòng quay +${lOut.spunCount} (${lOut.usedToday}/30)` } : null;
-            }, notes);
-        }
-
-        // 12. Kiểm tra Boss Thế Giới Liên SV 5/5 (miễn phí type=0)
+        // 11. Kiểm tra Boss Thế Giới Liên SV 5/5 (miễn phí type=0)
         if (cfg.crossBoss) {
             await runStepSafe("Kiểm tra Boss Thế Giới 5/5", () => runCrossWorldBoss5Fights(client, heros), notes);
         }
 
-        // 13. Kiểm tra Chiến Bang 4 lượt (nếu vẫn còn trong giờ chiến bang và còn lượt)
+        // 12. Kiểm tra Chiến Bang 4 lượt (nếu vẫn còn trong giờ chiến bang và còn lượt)
         if (cfg.guildWar) {
             await runStepSafe("Kiểm tra Chiến Bang", () => runGuildWar4Fights(client, configs, heros), notes);
         }
 
-        // 14. Kiểm tra & vét Đấu Trường tới 20/20 cả 3 chế độ (tối đa 5 vòng, đủ 20/20 dừng ngay)
+        // 13. Kiểm tra & vét Đấu Trường tới 20/20 cả 3 chế độ (tối đa 5 vòng, đủ 20/20 dừng ngay)
         if (cfg.arena20) {
             await runStepSafe("Kiểm tra & vét Đấu trường 20/20", async () => {
                 const aRes = await runAutoArenaMultiRounds(client, heros, configs.heroMap, {
@@ -628,7 +607,7 @@ async function runAfkDailyForAccount({
             }, notes);
         }
 
-        // 15. Chốt sổ nhận sạch toàn bộ Nhiệm Vụ Hàng Ngày & Phúc Lợi Ngày còn lại!
+        // 14. Chốt sổ nhận sạch toàn bộ Nhiệm Vụ Hàng Ngày & Phúc Lợi Ngày còn lại!
         if (cfg.autoClaim) {
             const c2 = await runClaimAllReady(client, configs, playerState, notes);
             playerState = c2.playerState;
