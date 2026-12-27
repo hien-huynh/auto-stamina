@@ -57,16 +57,16 @@ const VALID_AFK_SLOTS = [
 ];
 
 const AFK_SLOT_LABELS = {
-    morning_daily: "Ca 07:20 (Dọn Daily Sáng)",
-    gold_school_arena: "Ca 08:30 (Vàng + Bí Kíp + ĐT)",
-    boss_lucky_arena: "Ca 10:00 (Boss TG + Quay + ĐT)",
-    noon_sp_arena: "Ca 12:30 (SP 12h + Rương + ĐT)",
-    afternoon_arena: "Ca 14:00 (Rương #5 + ĐT)",
-    mid_afternoon_arena: "Ca 16:30 (Đấu Trường Chiều)",
-    evening_sp_arena: "Ca 18:20 (SP 18h + ĐT)",
+    morning_daily: "Ca 07:15 (Dọn Daily Sáng)",
+    gold_school_arena: "Ca 08:15 (Vàng + Bí Kíp + ĐT)",
+    boss_lucky_arena: "Ca 10:15 (Boss TG + Quay + ĐT)",
+    noon_sp_arena: "Ca 12:15 (SP 12h + Rương + ĐT)",
+    afternoon_arena: "Ca 14:15 (Rương #5 + ĐT)",
+    mid_afternoon_arena: "Ca 16:15 (Đấu Trường Chiều)",
+    evening_sp_arena: "Ca 18:15 (SP 18h + ĐT)",
     guild_war_boss: "Ca 19:15 (Chiến Bang + Boss TG)",
-    night_sp_arena: "Ca 21:10 (SP 21h + ĐT Tối)",
-    final_sweep: "Ca 22:00 (Chốt Sổ + Quét Bù + ĐT)"
+    night_sp_arena: "Ca 21:15 (SP 21h + ĐT Tối)",
+    final_sweep: "Ca 22:15 (Chốt Sổ + Quét Bù + ĐT)"
 };
 
 function normalizeAfkConfig(raw) {
@@ -89,20 +89,21 @@ function parseAfkSlotFromInput(rawSlot = "", rawSweepTasks = "") {
     return "auto";
 }
 
+// 10 mốc đều đặt tại phút :15 VN (cron-job.org: hours [7,8,10,12,14,16,18,19,21,22], minutes [15])
 function resolveAfkSlotByVnTime(nowMs = Date.now()) {
     const vn = new Date(Number(nowMs) + 7 * 60 * 60 * 1000);
     const mins = vn.getUTCHours() * 60 + vn.getUTCMinutes();
 
-    if (mins >= 6 * 60 + 50 && mins < 8 * 60 + 15) return "morning_daily";
-    if (mins >= 8 * 60 + 15 && mins < 9 * 60 + 45) return "gold_school_arena";
-    if (mins >= 9 * 60 + 45 && mins < 12 * 60) return "boss_lucky_arena";
-    if (mins >= 12 * 60 && mins < 13 * 60 + 45) return "noon_sp_arena";
-    if (mins >= 13 * 60 + 45 && mins < 16 * 60 + 5) return "afternoon_arena";
-    if (mins >= 16 * 60 + 5 && mins < 18 * 60 + 5) return "mid_afternoon_arena";
-    if (mins >= 18 * 60 + 5 && mins < 19 * 60 + 5) return "evening_sp_arena";
-    if (mins >= 19 * 60 + 5 && mins < 21 * 60) return "guild_war_boss";
-    if (mins >= 21 * 60 && mins < 21 * 60 + 50) return "night_sp_arena";
-    if (mins >= 21 * 60 + 50) return "final_sweep";
+    if (mins >= 6 * 60 + 50 && mins < 8 * 60 + 5) return "morning_daily";        // 07:15
+    if (mins >= 8 * 60 + 5 && mins < 9 * 60 + 45) return "gold_school_arena";    // 08:15 (sau 08:05 Kage mở)
+    if (mins >= 9 * 60 + 45 && mins < 12 * 60) return "boss_lucky_arena";        // 10:15
+    if (mins >= 12 * 60 && mins < 13 * 60 + 45) return "noon_sp_arena";          // 12:15 (khung SP 12h-14h)
+    if (mins >= 13 * 60 + 45 && mins < 16 * 60) return "afternoon_arena";        // 14:15
+    if (mins >= 16 * 60 && mins < 18 * 60) return "mid_afternoon_arena";         // 16:15
+    if (mins >= 18 * 60 && mins < 19 * 60 + 5) return "evening_sp_arena";        // 18:15 (khung SP 18h-20h, xong trước 19:55)
+    if (mins >= 19 * 60 + 5 && mins < 21 * 60) return "guild_war_boss";          // 19:15 (Chiến Bang 19:00, KHÔNG đánh ĐT)
+    if (mins >= 21 * 60 && mins < 22 * 60) return "night_sp_arena";              // 21:15 (sau 21:05 tổng kết, khung SP 21h-24h)
+    if (mins >= 22 * 60) return "final_sweep";                                   // 22:15 (Chốt sổ cuối ngày)
     return "morning_daily";
 }
 
