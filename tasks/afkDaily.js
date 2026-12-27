@@ -39,7 +39,7 @@ const AFK_DEFAULT_CONFIG = {
     arena20: true,
     guildWar: true,
     crossBoss: true,
-    huntFragments: true,  // Săn mảnh tự động lúc 17:15, 21:15 và 23:15 (chỉ săn mảnh mục tiêu & default, KHÔNG tự học thuật)
+    huntFragments: true,  // Săn mảnh tự động lúc 19:15 (sau Chiến Bang), 21:15 (sau ĐT) và 23:15 (KHÔNG tự học thuật)
     autoClaim: true
 };
 
@@ -50,7 +50,6 @@ const VALID_AFK_SLOTS = [
     "noon_sp_arena",
     "afternoon_arena",
     "mid_afternoon_arena",
-    "afternoon_hunt",
     "evening_sp_arena",
     "guild_war_boss",
     "night_sp_arena",
@@ -65,9 +64,8 @@ const AFK_SLOT_LABELS = {
     noon_sp_arena: "Ca 12:15 (SP 12h + Rương + ĐT)",
     afternoon_arena: "Ca 14:15 (Rương #5 + ĐT)",
     mid_afternoon_arena: "Ca 16:15 (Đấu Trường Chiều)",
-    afternoon_hunt: "Ca 17:15 (Săn Mảnh Chiều)",
     evening_sp_arena: "Ca 18:15 (SP 18h + ĐT)",
-    guild_war_boss: "Ca 19:15 (Chiến Bang + Boss TG)",
+    guild_war_boss: "Ca 19:15 (Chiến Bang + Boss TG + Săn Mảnh)",
     night_sp_arena: "Ca 21:15 (SP 21h + ĐT + Săn Mảnh)",
     final_sweep: "Ca 22:15 (Tổng Kiểm Tra & Chốt Sổ)",
     late_night_hunt: "Ca 23:15 (Săn Mảnh Đêm)"
@@ -93,7 +91,7 @@ function parseAfkSlotFromInput(rawSlot = "", rawSweepTasks = "") {
     return "auto";
 }
 
-// 12 mốc đều đặt tại phút :15 VN (cron-job.org: hours [7,8,10,12,14,16,17,18,19,21,22,23], minutes [15])
+// 11 mốc đều đặt tại phút :15 VN (cron-job.org: hours [7,8,10,12,14,16,18,19,21,22,23], minutes [15])
 function resolveAfkSlotByVnTime(nowMs = Date.now()) {
     const vn = new Date(Number(nowMs) + 7 * 60 * 60 * 1000);
     const mins = vn.getUTCHours() * 60 + vn.getUTCMinutes();
@@ -103,11 +101,10 @@ function resolveAfkSlotByVnTime(nowMs = Date.now()) {
     if (mins >= 9 * 60 + 45 && mins < 12 * 60) return "boss_lucky_arena";        // 10:15
     if (mins >= 12 * 60 && mins < 13 * 60 + 45) return "noon_sp_arena";          // 12:15 (khung SP 12h-14h)
     if (mins >= 13 * 60 + 45 && mins < 16 * 60) return "afternoon_arena";        // 14:15
-    if (mins >= 16 * 60 && mins < 17 * 60) return "mid_afternoon_arena";         // 16:15
-    if (mins >= 17 * 60 && mins < 18 * 60) return "afternoon_hunt";              // 17:15 (Săn mảnh xả thể lực đầy)
+    if (mins >= 16 * 60 && mins < 18 * 60) return "mid_afternoon_arena";         // 16:15
     if (mins >= 18 * 60 && mins < 19 * 60 + 5) return "evening_sp_arena";        // 18:15 (khung SP 18h-20h, xong trước 19:55)
-    if (mins >= 19 * 60 + 5 && mins < 21 * 60) return "guild_war_boss";          // 19:15 (Chiến Bang 19:00, KHÔNG đánh ĐT)
-    if (mins >= 21 * 60 && mins < 22 * 60) return "night_sp_arena";              // 21:15 (sau 21:05 tổng kết, SP 21h + ĐT + Săn mảnh)
+    if (mins >= 19 * 60 + 5 && mins < 21 * 60) return "guild_war_boss";          // 19:15 (Chiến Bang -> Boss TG -> Săn mảnh sau cùng)
+    if (mins >= 21 * 60 && mins < 22 * 60) return "night_sp_arena";              // 21:15 (sau 21:05 tổng kết, SP 21h -> ĐT -> Săn mảnh sau cùng)
     if (mins >= 22 * 60 && mins < 23 * 60) return "final_sweep";                 // 22:15 (Tổng kiểm tra & Chốt sổ)
     if (mins >= 23 * 60) return "late_night_hunt";                               // 23:15 (Săn mảnh đêm xả sạch SP)
     return "morning_daily";
@@ -489,16 +486,12 @@ async function runAfkDailyForAccount({
     }
 
     // =========================================================================
-    // CA SĂN MẢNH XẢ THỂ LỰC: 17:15 VN (afternoon_hunt) & 23:15 VN (late_night_hunt)
-    // Chỉ săn mảnh mục tiêu & mảnh default (KHÔNG gọi upgradeHero -> không tự học thuật)
+    // CA SĂN MẢNH ĐÊM: 23:15 VN (late_night_hunt)
+    // Chạy độc lập xả sạch SP còn dư (KHÔNG gọi upgradeHero -> không tự học thuật)
     // =========================================================================
-    else if (resolvedSlot === "afternoon_hunt" || resolvedSlot === "late_night_hunt") {
+    else if (resolvedSlot === "late_night_hunt") {
         if (cfg.huntFragments) {
-            await runStepSafe(
-                resolvedSlot === "afternoon_hunt" ? "Săn mảnh 17:15" : "Săn mảnh 23:15",
-                runAfkFragmentHunt,
-                notes
-            );
+            await runStepSafe("Săn mảnh 23:15", runAfkFragmentHunt, notes);
         }
 
         if (cfg.autoClaim) {
@@ -509,7 +502,8 @@ async function runAfkDailyForAccount({
     }
 
     // =========================================================================
-    // CA 8: 19:15 VN — CHIẾN BANG 4 LƯỢT (ĐÁNH TỪ CUỐI BANG ĐỊCH LÊN) + BÙ BOSS TG (KHÔNG ĐÁNH ĐẤU TRƯỜNG)
+    // CA 8: 19:15 VN — CHIẾN BANG 4 LƯỢT (ƯU TIÊN 1) -> BÙ BOSS TG (ƯU TIÊN 2) -> SĂN MẢNH (ƯU TIÊN SAU CÙNG)
+    // Không đánh Đấu trường, không trùng giờ tổng kết 20:00–21:00
     // =========================================================================
     else if (resolvedSlot === "guild_war_boss") {
         if (cfg.guildWar) {
@@ -518,6 +512,11 @@ async function runAfkDailyForAccount({
 
         if (cfg.crossBoss) {
             await runStepSafe("Bù Boss Thế Giới", () => runCrossWorldBoss5Fights(client, heros), notes);
+        }
+
+        // Săn mảnh luôn đặt SAU CÙNG để không làm trễ Chiến Bang & Boss Thế Giới
+        if (cfg.huntFragments) {
+            await runStepSafe("Săn mảnh 19:15", runAfkFragmentHunt, notes);
         }
 
         if (cfg.autoClaim) {

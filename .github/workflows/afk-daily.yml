@@ -18,7 +18,6 @@ on:
           - noon_sp_arena
           - afternoon_arena
           - mid_afternoon_arena
-          - afternoon_hunt
           - evening_sp_arena
           - guild_war_boss
           - night_sp_arena
