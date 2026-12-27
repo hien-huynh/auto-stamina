@@ -7,6 +7,7 @@ const { runPriorityUpgradeHeroQueue } = require("./tasks/upgradeHero");
 const { SECTION_DELAY_MS, runSweepTask, fetchDailyActivitiesStats } = require("./tasks/sweepDaily");
 const { parseMissionOptions, runNinjaMissionTask } = require("./tasks/ninjaMission");
 const { parseLuckyOptions, runLuckyWheelTask } = require("./tasks/luckyWheel");
+const { parseSchoolOptions, runNinjaSchoolTask } = require("./tasks/ninjaSchool");
 const { fetchDailyWelfare, claimDailyWelfare, claimDailyMissions, claimDailyFreeSp, tryAutoClaimDailyFreeSp } = require("./tasks/dailyWelfare");
 
 function formatArenaStatsNote(arenaStats, modes = ["normal", "limited", "kage"]) {
@@ -426,6 +427,29 @@ async function runAccountSession(account, configs, sbCatalogMap, runOpts = {}) {
                 summary: lOut.summary + freeSpNote
             });
             console.log(`\n=== HOÀN TẤT VÒNG QUAY CỦA [${label}]: ${lOut.summary} ===`);
+            return;
+        }
+
+        // Chế độ Học Viện Bí Kíp Ninja (school1 — Giáo trình cơ bản 10.000 Vàng/lần, mặc định 50 lần)
+        if (runMode === "ninja_school") {
+            const sOpts = parseSchoolOptions(runOpts.sweepTasks);
+            const sOut = await runNinjaSchoolTask(client, configs, playerState, sOpts);
+            playerState = sOut.playerState || playerState;
+            spAfter = playerState.sp;
+            await syncAccountSnapshot(client, account, configs, playerState, null, true);
+            await supabase.insertRunLog({
+                account_id: account.id || null,
+                account_label: label,
+                server_id: serverId || null,
+                started_at: startedAt,
+                finished_at: new Date().toISOString(),
+                sp_before: spBefore,
+                sp_after: spAfter,
+                collected: [],
+                status: "success",
+                summary: sOut.summary + freeSpNote
+            });
+            console.log(`\n=== HOÀN TẤT HỌC VIỆN BÍ KÍP CỦA [${label}]: ${sOut.summary} ===`);
             return;
         }
 
