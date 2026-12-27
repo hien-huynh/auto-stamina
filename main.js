@@ -10,6 +10,7 @@ const { parseLuckyOptions, runLuckyWheelTask } = require("./tasks/luckyWheel");
 const { parseSchoolOptions, runNinjaSchoolTask } = require("./tasks/ninjaSchool");
 const { fetchDailyWelfare, claimDailyWelfare, claimDailyMissions, claimDailyFreeSp, tryAutoClaimDailyFreeSp } = require("./tasks/dailyWelfare");
 const { AFK_CONFIG_PREFIX, normalizeAfkConfig, parseAfkSlotFromInput, runAfkDailyForAccount } = require("./tasks/afkDaily");
+const { NOEL_STATUS_PREFIX, parseNoelOptions, runNoelEventTask } = require("./tasks/noelEvent");
 
 function formatArenaStatsNote(arenaStats, modes = ["normal", "limited", "kage"]) {
     if (!arenaStats || !Array.isArray(modes) || modes.length === 0) return "";
@@ -307,7 +308,38 @@ async function runAccountSession(account, configs, sbCatalogMap, runOpts = {}) {
             return;
         }
 
-        // Chế độ Tự động hoàn thành nhiệm vụ hàng ngày (AFK Full Daily — 10 ca theo giờ VN)
+        // Chế độ Sự Kiện Web Noel (Điểm danh +1 lượt / Chia sẻ FB +1 lượt / PASS WEB / Quay 1 hoặc 10 lượt / Đồng bộ)
+        if (runMode === "noel_event") {
+            const nOpts = parseNoelOptions(runOpts.sweepTasks);
+            const nOut = await runNoelEventTask({
+                account,
+                configs,
+                playerState,
+                action: nOpts.action
+            });
+            if (nOut && nOut.snapshot && account && account.id) {
+                await supabase.upsertAppSetting(`${NOEL_STATUS_PREFIX}${account.id}`, nOut.snapshot);
+            }
+            if (account && account.id) {
+                await supabase.updateAccountSnapshot(account.id, { last_sp: playerState.sp });
+            }
+            await supabase.insertRunLog({
+                account_id: account.id || null,
+                account_label: label,
+                server_id: serverId || null,
+                started_at: startedAt,
+                finished_at: new Date().toISOString(),
+                sp_before: spBefore,
+                sp_after: playerState.sp,
+                collected: [],
+                status: nOut && nOut.ok ? "success" : "error",
+                summary: (nOut && nOut.summary) || "Sự kiện Noel: Lỗi không xác định"
+            });
+            console.log(`\n=== HOÀN TẤT SỰ KIỆN NOEL (${nOpts.action}) CỦA [${label}]: ${nOut && nOut.summary} ===`);
+            return;
+        }
+
+        // Chế độ Tự động hoàn thành nhiệm vụ hàng ngày (AFK Full Daily — 12 ca theo giờ VN)
         if (runMode === "afk_daily") {
             const slotName = parseAfkSlotFromInput(runOpts.afkSlot, runOpts.sweepTasks);
             const cfgMap = (runOpts.afkConfigMap && typeof runOpts.afkConfigMap === "object") ? runOpts.afkConfigMap : {};
@@ -316,9 +348,14 @@ async function runAccountSession(account, configs, sbCatalogMap, runOpts = {}) {
                 client,
                 account,
                 configs,
+                sbCatalogMap,
+                supabase,
                 playerState,
                 heros,
+                lineupCsv,
                 ownedItems,
+                ownedEquips,
+                collectedMap,
                 afkConfig: accAfkCfg,
                 slot: slotName
             });
@@ -339,7 +376,7 @@ async function runAccountSession(account, configs, sbCatalogMap, runOpts = {}) {
                 finished_at: new Date().toISOString(),
                 sp_before: spBefore,
                 sp_after: spAfter,
-                collected: [],
+                collected: Object.values(collectedMap),
                 status: "success",
                 summary: afkOut.summary
             });

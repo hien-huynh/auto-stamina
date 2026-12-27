@@ -1,9 +1,11 @@
-const { sleep } = require("../core/gameClient");
+const { MIN_SP_TO_CONTINUE, sleep } = require("../core/gameClient");
 const { runAutoOccupyBoneTreasureIf1AM } = require("./treasure");
 const { runAutoArenaMultiRounds } = require("./arena");
+const { runHuntTargetsAndDefaults } = require("./huntFragments");
 const { runSweepTask, sweepStoryChaptersForDailyMissions } = require("./sweepDaily");
 const { runNinjaMissionTask } = require("./ninjaMission");
 const { runNinjaSchoolTask } = require("./ninjaSchool");
+const { NOEL_STATUS_PREFIX, runNoelEventTask } = require("./noelEvent");
 const {
     tryAutoClaimDailyFreeSp,
     fetchDailyWelfare,
@@ -38,6 +40,8 @@ const AFK_DEFAULT_CONFIG = {
     arena20: true,
     guildWar: true,
     crossBoss: true,
+    huntFragments: true,  // Săn mảnh tự động lúc 19:15 (sau Chiến Bang), 21:15 (sau ĐT) và 23:15 (KHÔNG tự học thuật)
+    noelEvent: true,      // Sự kiện web Noel (Điểm danh +1 lượt, Chia sẻ FB +1 lượt, Điểm danh PASS WEB 14 ngày)
     autoClaim: true
 };
 
@@ -51,7 +55,8 @@ const VALID_AFK_SLOTS = [
     "evening_sp_arena",
     "guild_war_boss",
     "night_sp_arena",
-    "final_sweep"
+    "final_sweep",
+    "late_night_hunt"
 ];
 
 const AFK_SLOT_LABELS = {
@@ -62,9 +67,10 @@ const AFK_SLOT_LABELS = {
     afternoon_arena: "Ca 14:15 (Rương #5 + ĐT)",
     mid_afternoon_arena: "Ca 16:15 (Đấu Trường Chiều)",
     evening_sp_arena: "Ca 18:15 (SP 18h + ĐT)",
-    guild_war_boss: "Ca 19:15 (Chiến Bang + Boss TG)",
-    night_sp_arena: "Ca 21:15 (SP 21h + ĐT Tối)",
-    final_sweep: "Ca 22:15 (Tổng Kiểm Tra & Chốt Sổ)"
+    guild_war_boss: "Ca 19:15 (Chiến Bang + Boss TG + Săn Mảnh)",
+    night_sp_arena: "Ca 21:15 (SP 21h + ĐT + Săn Mảnh)",
+    final_sweep: "Ca 22:15 (Tổng Kiểm Tra & Chốt Sổ)",
+    late_night_hunt: "Ca 23:15 (Săn Mảnh Đêm)"
 };
 
 function normalizeAfkConfig(raw) {
@@ -87,7 +93,7 @@ function parseAfkSlotFromInput(rawSlot = "", rawSweepTasks = "") {
     return "auto";
 }
 
-// 10 mốc đều đặt tại phút :15 VN (cron-job.org: hours [7,8,10,12,14,16,18,19,21,22], minutes [15])
+// 11 mốc đều đặt tại phút :15 VN (cron-job.org: hours [7,8,10,12,14,16,18,19,21,22,23], minutes [15])
 function resolveAfkSlotByVnTime(nowMs = Date.now()) {
     const vn = new Date(Number(nowMs) + 7 * 60 * 60 * 1000);
     const mins = vn.getUTCHours() * 60 + vn.getUTCMinutes();
@@ -99,9 +105,10 @@ function resolveAfkSlotByVnTime(nowMs = Date.now()) {
     if (mins >= 13 * 60 + 45 && mins < 16 * 60) return "afternoon_arena";        // 14:15
     if (mins >= 16 * 60 && mins < 18 * 60) return "mid_afternoon_arena";         // 16:15
     if (mins >= 18 * 60 && mins < 19 * 60 + 5) return "evening_sp_arena";        // 18:15 (khung SP 18h-20h, xong trước 19:55)
-    if (mins >= 19 * 60 + 5 && mins < 21 * 60) return "guild_war_boss";          // 19:15 (Chiến Bang 19:00, KHÔNG đánh ĐT)
-    if (mins >= 21 * 60 && mins < 22 * 60) return "night_sp_arena";              // 21:15 (sau 21:05 tổng kết, khung SP 21h-24h)
-    if (mins >= 22 * 60) return "final_sweep";                                   // 22:15 (Chốt sổ cuối ngày)
+    if (mins >= 19 * 60 + 5 && mins < 21 * 60) return "guild_war_boss";          // 19:15 (Chiến Bang -> Boss TG -> Săn mảnh sau cùng)
+    if (mins >= 21 * 60 && mins < 22 * 60) return "night_sp_arena";              // 21:15 (sau 21:05 tổng kết, SP 21h -> ĐT -> Săn mảnh sau cùng)
+    if (mins >= 22 * 60 && mins < 23 * 60) return "final_sweep";                 // 22:15 (Tổng kiểm tra & Chốt sổ)
+    if (mins >= 23 * 60) return "late_night_hunt";                               // 23:15 (Săn mảnh đêm xả sạch SP)
     return "morning_daily";
 }
 
@@ -168,12 +175,18 @@ async function runAfkDailyForAccount({
     client,
     account,
     configs,
+    sbCatalogMap = Object.create(null),
+    supabase = null,
     playerState: initPlayerState,
     heros,
+    lineupCsv = "",
     ownedItems,
+    ownedEquips = Object.create(null),
+    collectedMap = Object.create(null),
     afkConfig,
     slot = "auto",
-    arenaOptions = {}
+    arenaOptions = {},
+    noelFetchFn = null
 }) {
     const cfg = normalizeAfkConfig(afkConfig);
     const resolvedSlot = VALID_AFK_SLOTS.includes(slot) ? slot : resolveAfkSlotByVnTime();
@@ -187,6 +200,56 @@ async function runAfkDailyForAccount({
     console.log(`\n==================================================`);
     console.log(`[AFK-DAILY] Khởi chạy ${slotLabel} (slot=${resolvedSlot}) cho [${account && account.label ? account.label : "Account"}]`);
     console.log(`==================================================`);
+
+    // Helper: Sự kiện web Noel (Điểm danh +1 lượt, Chia sẻ FB +1 lượt không cần share thật, Điểm danh PASS WEB 14 ngày)
+    const runAfkNoelDaily = async () => {
+        if (!cfg.noelEvent) return null;
+        if (!account || !account.game_user || !account.game_pass) return null;
+        const out = await runNoelEventTask({
+            account,
+            configs,
+            playerState,
+            action: "daily_all",
+            fetchFn: typeof noelFetchFn === "function" ? noelFetchFn : fetch
+        });
+        if (out && out.snapshot && supabase && typeof supabase.upsertAppSetting === "function" && account.id) {
+            await supabase.upsertAppSetting(`${NOEL_STATUS_PREFIX}${account.id}`, out.snapshot);
+        }
+        return out && out.note ? { note: out.note } : null;
+    };
+
+    // Helper: Săn mảnh mục tiêu & mảnh default (KHÔNG gọi upgradeHero -> tuyệt đối không tự học thuật cho ninja)
+    const runAfkFragmentHunt = async () => {
+        if (!cfg.huntFragments) return null;
+        if (!supabase || typeof supabase.hasConfig !== "function") {
+            console.log("[AFK-HUNT] Thiếu kết nối Supabase để đọc danh sách mục tiêu/mảnh default -> Bỏ qua.");
+            return null;
+        }
+        if ((Number(playerState && playerState.sp) || 0) < MIN_SP_TO_CONTINUE) {
+            console.log(`[AFK-HUNT] Thể lực hiện tại thấp (${playerState.sp} < ${MIN_SP_TO_CONTINUE} SP) -> Bỏ qua săn mảnh.`);
+            return null;
+        }
+        const beforeTotal = Object.values(collectedMap).reduce((s, x) => s + (Number(x && x.gained) || 0), 0);
+        const huntOut = await runHuntTargetsAndDefaults({
+            client,
+            account,
+            configs,
+            sbCatalogMap,
+            supabase,
+            playerState,
+            heros,
+            lineupCsv,
+            ownedItems,
+            ownedEquips,
+            collectedMap
+        });
+        if (huntOut && huntOut.playerState) playerState = huntOut.playerState;
+        const afterTotal = Object.values(collectedMap).reduce((s, x) => s + (Number(x && x.gained) || 0), 0);
+        const gained = Math.max(0, afterTotal - beforeTotal);
+        return gained > 0
+            ? { note: `Săn mảnh +${gained} mảnh/thuật (SP còn ${playerState.sp})` }
+            : { note: `Săn mảnh xong (SP còn ${playerState.sp})` };
+    };
 
     // Helper: làm mới túi đồ cho Thẻ Càn Quét / Xương Thú Nhỏ sau khi nhận thưởng
     const refreshOwnedItems = async () => {
@@ -213,14 +276,18 @@ async function runAfkDailyForAccount({
     }, notes);
 
     // =========================================================================
-    // CA 1: 07:20 VN — DỌN DAILY SÁNG
-    // Điểm danh -> Nhận sớm VIP/Thẻ -> Chiếm cứ điểm #3 -> Thuê lính (SAU cứ điểm)
+    // CA 1: 07:15 VN — DỌN DAILY SÁNG
+    // Điểm danh -> Sự kiện Noel (Điểm danh + Chia sẻ FB + PASS WEB) -> Nhận sớm VIP/Thẻ -> Chiếm cứ điểm #3 -> Thuê lính
     // -> Rương Đồng free #1 -> Mua SP 5/5 -> Nhận Phúc Lợi SP (kind=1020)
     // -> Càn quét tất cả (tự mua SP 1-lần-1) -> Nhiệm vụ Ninja 25/25 (Vàng -> KC, mua SP 1-lần-1)
     // -> Nhận thưởng NV & Phúc Lợi
     // =========================================================================
     if (resolvedSlot === "morning_daily") {
         await runStepSafe("Điểm danh", () => runDailySignIn(client), notes);
+
+        if (cfg.noelEvent) {
+            await runStepSafe("Sự kiện Noel", runAfkNoelDaily, notes);
+        }
 
         if (cfg.autoClaim) {
             await runStepSafe("Nhận sớm thẻ VIP", async () => {
@@ -430,6 +497,11 @@ async function runAfkDailyForAccount({
             }, notes);
         }
 
+        // Ca 21:15 VN: vừa nhận +60 SP (21h-24h) -> xả thể lực Săn Mảnh (mục tiêu + default, không tự học thuật)
+        if (resolvedSlot === "night_sp_arena" && cfg.huntFragments) {
+            await runStepSafe("Săn mảnh 21:15", runAfkFragmentHunt, notes);
+        }
+
         if (cfg.autoClaim) {
             const c = await runClaimAllReady(client, configs, playerState, notes);
             playerState = c.playerState;
@@ -438,7 +510,24 @@ async function runAfkDailyForAccount({
     }
 
     // =========================================================================
-    // CA 8: 19:15 VN — CHIẾN BANG 4 LƯỢT (ĐÁNH TỪ CUỐI BANG ĐỊCH LÊN) + BÙ BOSS TG (KHÔNG ĐÁNH ĐẤU TRƯỜNG)
+    // CA SĂN MẢNH ĐÊM: 23:15 VN (late_night_hunt)
+    // Chạy độc lập xả sạch SP còn dư (KHÔNG gọi upgradeHero -> không tự học thuật)
+    // =========================================================================
+    else if (resolvedSlot === "late_night_hunt") {
+        if (cfg.huntFragments) {
+            await runStepSafe("Săn mảnh 23:15", runAfkFragmentHunt, notes);
+        }
+
+        if (cfg.autoClaim) {
+            const c = await runClaimAllReady(client, configs, playerState, notes);
+            playerState = c.playerState;
+            if (c.dailyWelfare) latestWelfare = c.dailyWelfare;
+        }
+    }
+
+    // =========================================================================
+    // CA 8: 19:15 VN — CHIẾN BANG 4 LƯỢT (ƯU TIÊN 1) -> BÙ BOSS TG (ƯU TIÊN 2) -> SĂN MẢNH (ƯU TIÊN SAU CÙNG)
+    // Không đánh Đấu trường, không trùng giờ tổng kết 20:00–21:00
     // =========================================================================
     else if (resolvedSlot === "guild_war_boss") {
         if (cfg.guildWar) {
@@ -447,6 +536,11 @@ async function runAfkDailyForAccount({
 
         if (cfg.crossBoss) {
             await runStepSafe("Bù Boss Thế Giới", () => runCrossWorldBoss5Fights(client, heros), notes);
+        }
+
+        // Săn mảnh luôn đặt SAU CÙNG để không làm trễ Chiến Bang & Boss Thế Giới
+        if (cfg.huntFragments) {
+            await runStepSafe("Săn mảnh 19:15", runAfkFragmentHunt, notes);
         }
 
         if (cfg.autoClaim) {
@@ -471,8 +565,11 @@ async function runAfkDailyForAccount({
             await refreshOwnedItems();
         }
 
-        // 2. Kiểm tra Điểm danh hàng ngày
+        // 2. Kiểm tra Điểm danh hàng ngày & Sự kiện web Noel (Điểm danh + Chia sẻ FB + PASS WEB)
         await runStepSafe("Kiểm tra Điểm danh", () => runDailySignIn(client), notes);
+        if (cfg.noelEvent) {
+            await runStepSafe("Kiểm tra Sự kiện Noel", runAfkNoelDaily, notes);
+        }
 
         // 3. Kiểm tra Mua SP 5/5 -> nếu thiếu thì mua bù + nhận ngay Phúc Lợi SP (kind=1020)
         if (cfg.buySp5) {
