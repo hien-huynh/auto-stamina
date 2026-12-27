@@ -34,12 +34,89 @@ function getVnDateKey() {
     return `${p.year}-${String(p.month).padStart(2, "0")}-${String(p.day).padStart(2, "0")}`;
 }
 
-async function fetchDailyFreeSpStatus(client) {
-    const vnNow = getVnNowParts();
+// Nhiệm Vụ Hàng Ngày (Mission.js / MissionMain.js / HonorItemRender)
+const MISSION_TYPE_VIP = 13;
+const DAILY_MISSION_CARDS = {
+    0: { key: "PLAYER_CARD_EXPIRE_TIME", forever: false },
+    24: { key: "NR_SILVER_CARD_EXPIRE_TIME", forever: false },
+    1: { key: "PLAYER_GOLD_CARD_EXPIRE_TIME", forever: false },
+    25: { key: "NR_PLAT_CARD_EXPIRE_TIME", forever: false },
+    19: { key: "MONTH_CARD_FOREVER", forever: true },
+    26: { key: "NR_BRONZE_WEEK_CARD_EXPIRE_TIME", forever: false },
+    27: { key: "NR_SILVER_WEEK_CARD_EXPIRE_TIME", forever: false },
+    21: { key: "PLAYER_WEEK_CARD_EXPIRE_TIME", forever: false },
+    23: { key: "PLAYER_PLATINUM_WEEK_CARD_EXPIRE_TIME", forever: false }
+};
+const DAILY_MISSION_EXTRA_REWARDS = {
+    0: [[1, 40010, 20]],
+    26: [[1, 40010, 30]],
+    24: [[1, 40010, 40]],
+    27: [[1, 40010, 60]]
+};
+
+function formatDailyMissionReward(itemType, itemId, amount, configs) {
+    const t = Number(itemType) || 0;
+    const id = Number(itemId) || 0;
+    const amt = Number(amount) || 0;
+    if (t <= 0 || amt <= 0) return "";
+    const amtStr = amt.toLocaleString("vi-VN");
+
+    if (t === 1) {
+        const it = configs && configs.itemMap && configs.itemMap[id];
+        return `${it ? it.name : `Vật phẩm #${id}`} ×${amtStr}`;
+    }
+    if (t === 2) {
+        const eq = configs && configs.equipMap && configs.equipMap[id];
+        return `${eq ? eq.name : `Trang bị #${id}`} ×${amtStr}`;
+    }
+    if (t === 3) return `${amtStr} EXP Đội`;
+    if (t === 4) return `${amtStr} Vàng`;
+    if (t === 5) return `${amtStr} KC`;
+    if (t === 6) {
+        const it = configs && configs.itemMap && configs.itemMap[id];
+        return `${it ? it.name : `Hồn #${id}`} ×${amtStr}`;
+    }
+    if (t === 7) {
+        const eq = configs && configs.equipMap && configs.equipMap[id];
+        return `${eq ? eq.name : `Mảnh #${id}`} ×${amtStr}`;
+    }
+    if (t === 8) return `${amtStr} SP`;
+    if (t === 9) return `${amtStr} Xu Bang`;
+    if (t === 10) return `${amtStr} EXP VIP`;
+    return `Quà #${id || t} ×${amtStr}`;
+}
+
+function isDailyMissionVisibleByLevel(taskType, teamLv, vipLv, globalVarMap = {}) {
+    const lv = Number(teamLv) || 0;
+    const vip = Number(vipLv) || 0;
+    const gv = (k, fallback) => Number(globalVarMap[k]) || fallback;
+    switch (Number(taskType)) {
+        case 4: return lv >= gv("DIFF_2_OPEN_LV", 5);
+        case 5: return lv >= gv("DIFF_3_OPEN_LV", 10);
+        case 6: return lv >= gv("RENZHE_SHILIAN_OPEN_LV", 25);
+        case 8: return lv >= gv("ARENA_OPEN_LV", 10);
+        case 9: return lv >= gv("SHOULIE_OPEN_LV", 18);
+        case 10: return lv >= gv("BEAST_OPEN_LV", 32);
+        case 11: return lv >= gv("NINJA_FIGHT_OPEN_LV", 30);
+        case 13: return vip >= 1;
+        case 15: return lv >= gv("GROUP_OPEN_LV", 32);
+        case 16: return lv >= gv("TREASURE_OPEN_LV", 42);
+        default: return true;
+    }
+}
+
+async function fetchDailyCountMap(client) {
     const res = await client.postRpc("DailyInfo", []);
-    const dailyCount = (res.ok && res.data && res.data.dailyCount && typeof res.data.dailyCount === "object")
+    return (res.ok && res.data && res.data.dailyCount && typeof res.data.dailyCount === "object")
         ? res.data.dailyCount
         : {};
+}
+
+async function fetchDailyFreeSpStatus(client, prefetchedDailyCount = null) {
+    const vnNow = getVnNowParts();
+    const dailyCount = prefetchedDailyCount && typeof prefetchedDailyCount === "object"
+        ? prefetchedDailyCount
+        : await fetchDailyCountMap(client);
 
     const slots = FREE_SP_SLOTS.map((s) => {
         // Lưu ý: game dùng chính xác key "PLAYER_COMPLETE_DAILT_TASK_12_<hour>" (có chữ DAILT)
@@ -61,6 +138,125 @@ async function fetchDailyFreeSpStatus(client) {
         date_vn: getVnDateKey(),
         updated_at: new Date().toISOString(),
         slots
+    };
+}
+
+// Đọc danh sách Nhiệm Vụ Hàng Ngày (Config.daily_task + DailyInfo) khớp 100% Mission.js & MissionMain.js
+async function fetchDailyMissions(client, configs, playerState, prefetchedDailyCount = null) {
+    const dailyCount = prefetchedDailyCount && typeof prefetchedDailyCount === "object"
+        ? prefetchedDailyCount
+        : await fetchDailyCountMap(client);
+
+    const teamLv = Number(playerState && playerState.teamLv) || 0;
+    const vipLv = Number(playerState && playerState.vipLv) || 0;
+    const globalVarMap = (configs && configs.globalVarMap) || {};
+    const taskDefs = Array.isArray(configs && configs.dailyTaskList) ? configs.dailyTaskList : [];
+    const nowMs = Date.now();
+
+    const items = [];
+    let claimableCount = 0;
+    let claimedCount = 0;
+
+    for (const cfg of taskDefs) {
+        if (!cfg) continue;
+        const taskType = Number(cfg.task_type);
+        if (!Number.isInteger(taskType) || taskType < 0) continue;
+
+        // Task 12 (Nhận thể lực 12h/18h/21h) đã có thẻ Nhận Thể Lực riêng phía trên
+        if (taskType === MISSION_TYPE_SP) continue;
+
+        if (!isDailyMissionVisibleByLevel(taskType, teamLv, vipLv, globalVarMap)) {
+            continue;
+        }
+
+        // Lưu ý: Server game dùng chính xác key DAILT (nhận xong) và DIALY (tiến độ)
+        const hasReceived = Number(dailyCount[`PLAYER_COMPLETE_DAILT_TASK_${taskType}`]) > 0;
+        const cardDef = DAILY_MISSION_CARDS[taskType] || null;
+        let isCard = Boolean(cardDef);
+        let progress = 0;
+        let target = Math.max(0, Number(cfg.amount) || 0);
+        let canClaim = false;
+
+        if (cardDef) {
+            const rawVal = Number(dailyCount[cardDef.key]) || 0;
+            const isActive = cardDef.forever ? (rawVal === 1) : (rawVal * 1000 > nowMs);
+            // Chỉ hiển thị nhiệm vụ thẻ nếu người chơi đang sở hữu thẻ còn hạn hoặc đã nhận hôm nay
+            if (!isActive && !hasReceived) continue;
+            target = 1;
+            progress = 1;
+            canClaim = !hasReceived && isActive;
+        } else if (taskType === MISSION_TYPE_VIP) {
+            target = 1;
+            progress = vipLv >= 1 ? 1 : 0;
+            canClaim = !hasReceived && vipLv >= 1;
+        } else {
+            if (target <= 0) continue;
+            const rawProg = Number(dailyCount[`PLAYER_DIALY_TASK_${taskType}`]) || 0;
+            progress = hasReceived ? Math.max(target, rawProg) : rawProg;
+            canClaim = !hasReceived && progress >= target;
+        }
+
+        // Tổng hợp phần thưởng (3 ô từ Config.daily_task + ô thưởng thêm Mission.NR_EXTRA)
+        const rewards = [];
+        for (let slot = 1; slot <= 3; slot++) {
+            const aType = Number(cfg[`award_type_${slot}`]) || 0;
+            const aId = Number(cfg[`award_id_${slot}`]) || 0;
+            let aAmt = Number(cfg[`award_amount_${slot}`]) || 0;
+            if (aType <= 0 || aAmt <= 0) continue;
+            if (taskType === MISSION_TYPE_VIP) {
+                aAmt = aAmt + Math.max(vipLv - 1, 0) * 10;
+            }
+            const label = formatDailyMissionReward(aType, aId, aAmt, configs);
+            if (label) rewards.push(label);
+        }
+        const extraRewards = DAILY_MISSION_EXTRA_REWARDS[taskType] || [];
+        for (const [eType, eId, eAmt] of extraRewards) {
+            const label = formatDailyMissionReward(eType, eId, eAmt, configs);
+            if (label) rewards.push(label);
+        }
+
+        let intro = String(cfg.intro || "").trim();
+        if (taskType === MISSION_TYPE_VIP && vipLv >= 1) {
+            const totalTickets = (Number(cfg.award_amount_1) || 20) + Math.max(vipLv - 1, 0) * 10;
+            intro = `VIP ${vipLv} nhận ${totalTickets} Thẻ Càn Quét mỗi ngày.`;
+        }
+
+        if (canClaim) claimableCount++;
+        if (hasReceived) claimedCount++;
+
+        items.push({
+            task_type: taskType,
+            name: String(cfg.name || `Nhiệm vụ #${taskType}`),
+            intro,
+            progress,
+            target,
+            hasReceived,
+            canClaim,
+            isCard,
+            rewards
+        });
+    }
+
+    // Sắp xếp: Sẵn sàng nhận lên đầu -> Chưa xong (theo % gần xong nhất) -> Đã nhận xuống cuối
+    items.sort((a, b) => {
+        const rankA = a.canClaim ? 0 : (a.hasReceived ? 2 : 1);
+        const rankB = b.canClaim ? 0 : (b.hasReceived ? 2 : 1);
+        if (rankA !== rankB) return rankA - rankB;
+        if (rankA === 1) {
+            const pctA = a.target > 0 ? (a.progress / a.target) : 0;
+            const pctB = b.target > 0 ? (b.progress / b.target) : 0;
+            if (pctB !== pctA) return pctB - pctA;
+        }
+        return a.task_type - b.task_type;
+    });
+
+    return {
+        date_vn: getVnDateKey(),
+        updated_at: new Date().toISOString(),
+        claimable_count: claimableCount,
+        claimed_count: claimedCount,
+        total_count: items.length,
+        items
     };
 }
 
@@ -240,14 +436,19 @@ function cleanIntro(raw) {
     return s.replace(/;/g, " ").replace(/\s+/g, " ").trim();
 }
 
-// Lấy toàn bộ danh sách mục "Hoạt động -> Phúc Lợi Ngày" + trạng thái Nhận SP miễn phí (DailyInfo)
+// Lấy toàn bộ danh sách mục "Hoạt động -> Phúc Lợi Ngày" + trạng thái Nhận SP miễn phí + Nhiệm Vụ Hàng Ngày (DailyInfo)
 async function fetchDailyWelfare(client, configs, playerState, prefetchedFreeSp = null) {
+    const dailyCount = await fetchDailyCountMap(client);
+    const freeSp = prefetchedFreeSp || await fetchDailyFreeSpStatus(client, dailyCount);
+    const dailyMissions = await fetchDailyMissions(client, configs, playerState, dailyCount);
+
     const result = {
         date_vn: getVnDateKey(),
         updated_at: new Date().toISOString(),
         claimable_count: 0,
         total_count: 0,
-        free_sp: prefetchedFreeSp || await fetchDailyFreeSpStatus(client),
+        free_sp: freeSp,
+        daily_missions: dailyMissions,
         groups: []
     };
 
@@ -413,11 +614,76 @@ async function claimDailyWelfare(client, configs, playerState, selectedEventIds 
     };
 }
 
+// Nhận thưởng Nhiệm Vụ Hàng Ngày (DailyTaskAward([task_type]) -> SpInfo([]))
+async function claimDailyMissions(client, configs, playerState, selectedTaskTypes = null) {
+    console.log("\n[DAILY-MISSION] Đang kiểm tra & nhận thưởng Nhiệm Vụ Hàng Ngày...");
+    const before = await fetchDailyWelfare(client, configs, playerState);
+    const missions = before.daily_missions || { items: [], claimable_count: 0 };
+
+    const filterSet = (Array.isArray(selectedTaskTypes) && selectedTaskTypes.length > 0)
+        ? new Set(selectedTaskTypes.map((x) => Number(x)).filter((n) => Number.isInteger(n) && n >= 0))
+        : null;
+
+    const targets = (missions.items || []).filter((it) => {
+        if (!it || !it.canClaim) return false;
+        if (filterSet && !filterSet.has(Number(it.task_type))) return false;
+        return true;
+    });
+
+    if (targets.length === 0) {
+        console.log("[DAILY-MISSION] Không có Nhiệm Vụ Hàng Ngày nào đủ điều kiện nhận.");
+        return {
+            claimedCount: 0,
+            claimedLabels: [],
+            dailyWelfare: before,
+            playerState,
+            summary: "Nhiệm vụ hàng ngày: Không có nhiệm vụ nào để nhận"
+        };
+    }
+
+    let claimedCount = 0;
+    const claimedLabels = [];
+
+    for (const item of targets) {
+        const res = await client.postRpc("DailyTaskAward", [Number(item.task_type)]);
+        if (res.ok) {
+            claimedCount++;
+            claimedLabels.push(item.name);
+            console.log(`[DAILY-MISSION] Đã nhận [#${item.task_type}] ${item.name} -> Quà: ${(item.rewards || []).join(", ")}`);
+        } else {
+            console.log(`[DAILY-MISSION] Lỗi nhận [#${item.task_type}] ${item.name}: ${res.error || "lỗi"}`);
+        }
+        await sleep(400);
+    }
+
+    await client.postRpc("SpInfo", []);
+    await sleep(250);
+
+    const freshPlayer = await client.fetchPlayerState();
+    const after = await fetchDailyWelfare(client, configs, freshPlayer);
+    const remainClaimable = (after.daily_missions && Number(after.daily_missions.claimable_count)) || 0;
+
+    const summary = claimedCount > 0
+        ? `Nhận ${claimedCount}/${targets.length} Nhiệm Vụ Hàng Ngày (${claimedLabels.slice(0, 4).join(", ")}${claimedLabels.length > 4 ? "..." : ""}) — còn ${remainClaimable} có thể nhận`
+        : "Nhiệm vụ hàng ngày: Không nhận được nhiệm vụ nào";
+
+    console.log(`[DAILY-MISSION] Hoàn tất: ${summary}`);
+    return {
+        claimedCount,
+        claimedLabels,
+        dailyWelfare: after,
+        playerState: freshPlayer,
+        summary
+    };
+}
+
 module.exports = {
     getDailyWelfareKindSet,
     fetchDailyFreeSpStatus,
+    fetchDailyMissions,
     claimDailyFreeSp,
     tryAutoClaimDailyFreeSp,
     fetchDailyWelfare,
-    claimDailyWelfare
+    claimDailyWelfare,
+    claimDailyMissions
 };

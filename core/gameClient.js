@@ -137,6 +137,11 @@ async function loadGameConfigs() {
         }))
         .sort((a, b) => a.buyCount - b.buyCount);
 
+    const dailyTaskList = (raw.daily_task || [])
+        .filter((d) => d && d.task_type !== undefined && d.task_type !== null)
+        .map((d) => ({ ...d, task_type: Number(d.task_type) }))
+        .sort((a, b) => a.task_type - b.task_type);
+
     return {
         heroMap,
         heroQualityMap,
@@ -144,6 +149,7 @@ async function loadGameConfigs() {
         itemMap,
         chapterMap,
         taskMap,
+        dailyTaskList,
         globalVarMap,
         levelMap,
         heroLevelMap,
