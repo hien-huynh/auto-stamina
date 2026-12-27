@@ -7,7 +7,7 @@ const { runPriorityUpgradeHeroQueue } = require("./tasks/upgradeHero");
 const { SECTION_DELAY_MS, runSweepTask, fetchDailyActivitiesStats } = require("./tasks/sweepDaily");
 const { parseMissionOptions, runNinjaMissionTask } = require("./tasks/ninjaMission");
 const { parseLuckyOptions, runLuckyWheelTask } = require("./tasks/luckyWheel");
-const { fetchDailyWelfare, claimDailyWelfare, claimDailyFreeSp, tryAutoClaimDailyFreeSp } = require("./tasks/dailyWelfare");
+const { fetchDailyWelfare, claimDailyWelfare, claimDailyMissions, claimDailyFreeSp, tryAutoClaimDailyFreeSp } = require("./tasks/dailyWelfare");
 
 function formatArenaStatsNote(arenaStats, modes = ["normal", "limited", "kage"]) {
     if (!arenaStats || !Array.isArray(modes) || modes.length === 0) return "";
@@ -128,6 +128,12 @@ async function runAccountSession(account, configs, sbCatalogMap, runOpts = {}) {
         .split(",")
         .map((x) => Number(x.trim()))
         .filter((n) => n > 0);
+    const dailyMissionIds = String(runOpts.dailyEventIds || "")
+        .split(",")
+        .map((x) => x.trim())
+        .filter((s) => s !== "" && !Number.isNaN(Number(s)))
+        .map((s) => Number(s))
+        .filter((n) => Number.isInteger(n) && n >= 0);
 
     const client = createGameClient({
         username: account.game_user,
@@ -202,7 +208,10 @@ async function runAccountSession(account, configs, sbCatalogMap, runOpts = {}) {
             const dailyLog = dailyWelfare
                 ? ` | Phúc lợi ngày: ${dailyWelfare.claimable_count} mốc có thể nhận`
                 : "";
-            console.log(`[CHECK-ONLY] Hoàn tất kiểm tra [${label}]: ${playerState.sp} SP | ${playerState.gold.toLocaleString("vi-VN")} Vàng | ${playerState.stone} KC${arenaLog}${dailyLog}.`);
+            const missionLog = (dailyWelfare && dailyWelfare.daily_missions)
+                ? ` | Nhiệm vụ ngày: ${dailyWelfare.daily_missions.claimable_count} có thể nhận`
+                : "";
+            console.log(`[CHECK-ONLY] Hoàn tất kiểm tra [${label}]: ${playerState.sp} SP | ${playerState.gold.toLocaleString("vi-VN")} Vàng | ${playerState.stone} KC${arenaLog}${dailyLog}${missionLog}.`);
             return;
         }
 
@@ -271,6 +280,28 @@ async function runAccountSession(account, configs, sbCatalogMap, runOpts = {}) {
                 summary: cOut.summary
             });
             console.log(`\n=== HOÀN TẤT NHẬN PHÚC LỢI NGÀY CỦA [${label}]: ${cOut.summary} ===`);
+            return;
+        }
+
+        // Chế độ Nhận thưởng Nhiệm Vụ Hàng Ngày (DailyTaskAward — toàn bộ hoặc theo danh sách task_type đã chọn)
+        if (runMode === "claim_daily_missions") {
+            const mOut = await claimDailyMissions(client, configs, playerState, dailyMissionIds.length > 0 ? dailyMissionIds : null);
+            if (mOut.playerState) playerState = mOut.playerState;
+            spAfter = playerState.sp;
+            await syncAccountSnapshot(client, account, configs, playerState, null, true, mOut.dailyWelfare);
+            await supabase.insertRunLog({
+                account_id: account.id || null,
+                account_label: label,
+                server_id: serverId || null,
+                started_at: startedAt,
+                finished_at: new Date().toISOString(),
+                sp_before: spBefore,
+                sp_after: spAfter,
+                collected: [],
+                status: "success",
+                summary: mOut.summary
+            });
+            console.log(`\n=== HOÀN TẤT NHẬN NHIỆM VỤ HÀNG NGÀY CỦA [${label}]: ${mOut.summary} ===`);
             return;
         }
 
