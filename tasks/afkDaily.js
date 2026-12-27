@@ -1,6 +1,7 @@
-const { sleep } = require("../core/gameClient");
+const { MIN_SP_TO_CONTINUE, sleep } = require("../core/gameClient");
 const { runAutoOccupyBoneTreasureIf1AM } = require("./treasure");
 const { runAutoArenaMultiRounds } = require("./arena");
+const { runHuntTargetsAndDefaults } = require("./huntFragments");
 const { runSweepTask, sweepStoryChaptersForDailyMissions } = require("./sweepDaily");
 const { runNinjaMissionTask } = require("./ninjaMission");
 const { runNinjaSchoolTask } = require("./ninjaSchool");
@@ -38,6 +39,7 @@ const AFK_DEFAULT_CONFIG = {
     arena20: true,
     guildWar: true,
     crossBoss: true,
+    huntFragments: true,  // Săn mảnh tự động lúc 17:15, 21:15 và 23:15 (chỉ săn mảnh mục tiêu & default, KHÔNG tự học thuật)
     autoClaim: true
 };
 
@@ -48,10 +50,12 @@ const VALID_AFK_SLOTS = [
     "noon_sp_arena",
     "afternoon_arena",
     "mid_afternoon_arena",
+    "afternoon_hunt",
     "evening_sp_arena",
     "guild_war_boss",
     "night_sp_arena",
-    "final_sweep"
+    "final_sweep",
+    "late_night_hunt"
 ];
 
 const AFK_SLOT_LABELS = {
@@ -61,10 +65,12 @@ const AFK_SLOT_LABELS = {
     noon_sp_arena: "Ca 12:15 (SP 12h + Rương + ĐT)",
     afternoon_arena: "Ca 14:15 (Rương #5 + ĐT)",
     mid_afternoon_arena: "Ca 16:15 (Đấu Trường Chiều)",
+    afternoon_hunt: "Ca 17:15 (Săn Mảnh Chiều)",
     evening_sp_arena: "Ca 18:15 (SP 18h + ĐT)",
     guild_war_boss: "Ca 19:15 (Chiến Bang + Boss TG)",
-    night_sp_arena: "Ca 21:15 (SP 21h + ĐT Tối)",
-    final_sweep: "Ca 22:15 (Tổng Kiểm Tra & Chốt Sổ)"
+    night_sp_arena: "Ca 21:15 (SP 21h + ĐT + Săn Mảnh)",
+    final_sweep: "Ca 22:15 (Tổng Kiểm Tra & Chốt Sổ)",
+    late_night_hunt: "Ca 23:15 (Săn Mảnh Đêm)"
 };
 
 function normalizeAfkConfig(raw) {
@@ -87,7 +93,7 @@ function parseAfkSlotFromInput(rawSlot = "", rawSweepTasks = "") {
     return "auto";
 }
 
-// 10 mốc đều đặt tại phút :15 VN (cron-job.org: hours [7,8,10,12,14,16,18,19,21,22], minutes [15])
+// 12 mốc đều đặt tại phút :15 VN (cron-job.org: hours [7,8,10,12,14,16,17,18,19,21,22,23], minutes [15])
 function resolveAfkSlotByVnTime(nowMs = Date.now()) {
     const vn = new Date(Number(nowMs) + 7 * 60 * 60 * 1000);
     const mins = vn.getUTCHours() * 60 + vn.getUTCMinutes();
@@ -97,11 +103,13 @@ function resolveAfkSlotByVnTime(nowMs = Date.now()) {
     if (mins >= 9 * 60 + 45 && mins < 12 * 60) return "boss_lucky_arena";        // 10:15
     if (mins >= 12 * 60 && mins < 13 * 60 + 45) return "noon_sp_arena";          // 12:15 (khung SP 12h-14h)
     if (mins >= 13 * 60 + 45 && mins < 16 * 60) return "afternoon_arena";        // 14:15
-    if (mins >= 16 * 60 && mins < 18 * 60) return "mid_afternoon_arena";         // 16:15
+    if (mins >= 16 * 60 && mins < 17 * 60) return "mid_afternoon_arena";         // 16:15
+    if (mins >= 17 * 60 && mins < 18 * 60) return "afternoon_hunt";              // 17:15 (Săn mảnh xả thể lực đầy)
     if (mins >= 18 * 60 && mins < 19 * 60 + 5) return "evening_sp_arena";        // 18:15 (khung SP 18h-20h, xong trước 19:55)
     if (mins >= 19 * 60 + 5 && mins < 21 * 60) return "guild_war_boss";          // 19:15 (Chiến Bang 19:00, KHÔNG đánh ĐT)
-    if (mins >= 21 * 60 && mins < 22 * 60) return "night_sp_arena";              // 21:15 (sau 21:05 tổng kết, khung SP 21h-24h)
-    if (mins >= 22 * 60) return "final_sweep";                                   // 22:15 (Chốt sổ cuối ngày)
+    if (mins >= 21 * 60 && mins < 22 * 60) return "night_sp_arena";              // 21:15 (sau 21:05 tổng kết, SP 21h + ĐT + Săn mảnh)
+    if (mins >= 22 * 60 && mins < 23 * 60) return "final_sweep";                 // 22:15 (Tổng kiểm tra & Chốt sổ)
+    if (mins >= 23 * 60) return "late_night_hunt";                               // 23:15 (Săn mảnh đêm xả sạch SP)
     return "morning_daily";
 }
 
@@ -168,9 +176,14 @@ async function runAfkDailyForAccount({
     client,
     account,
     configs,
+    sbCatalogMap = Object.create(null),
+    supabase = null,
     playerState: initPlayerState,
     heros,
+    lineupCsv = "",
     ownedItems,
+    ownedEquips = Object.create(null),
+    collectedMap = Object.create(null),
     afkConfig,
     slot = "auto",
     arenaOptions = {}
@@ -187,6 +200,39 @@ async function runAfkDailyForAccount({
     console.log(`\n==================================================`);
     console.log(`[AFK-DAILY] Khởi chạy ${slotLabel} (slot=${resolvedSlot}) cho [${account && account.label ? account.label : "Account"}]`);
     console.log(`==================================================`);
+
+    // Helper: Săn mảnh mục tiêu & mảnh default (KHÔNG gọi upgradeHero -> tuyệt đối không tự học thuật cho ninja)
+    const runAfkFragmentHunt = async () => {
+        if (!cfg.huntFragments) return null;
+        if (!supabase || typeof supabase.hasConfig !== "function") {
+            console.log("[AFK-HUNT] Thiếu kết nối Supabase để đọc danh sách mục tiêu/mảnh default -> Bỏ qua.");
+            return null;
+        }
+        if ((Number(playerState && playerState.sp) || 0) < MIN_SP_TO_CONTINUE) {
+            console.log(`[AFK-HUNT] Thể lực hiện tại thấp (${playerState.sp} < ${MIN_SP_TO_CONTINUE} SP) -> Bỏ qua săn mảnh.`);
+            return null;
+        }
+        const beforeTotal = Object.values(collectedMap).reduce((s, x) => s + (Number(x && x.gained) || 0), 0);
+        const huntOut = await runHuntTargetsAndDefaults({
+            client,
+            account,
+            configs,
+            sbCatalogMap,
+            supabase,
+            playerState,
+            heros,
+            lineupCsv,
+            ownedItems,
+            ownedEquips,
+            collectedMap
+        });
+        if (huntOut && huntOut.playerState) playerState = huntOut.playerState;
+        const afterTotal = Object.values(collectedMap).reduce((s, x) => s + (Number(x && x.gained) || 0), 0);
+        const gained = Math.max(0, afterTotal - beforeTotal);
+        return gained > 0
+            ? { note: `Săn mảnh +${gained} mảnh/thuật (SP còn ${playerState.sp})` }
+            : { note: `Săn mảnh xong (SP còn ${playerState.sp})` };
+    };
 
     // Helper: làm mới túi đồ cho Thẻ Càn Quét / Xương Thú Nhỏ sau khi nhận thưởng
     const refreshOwnedItems = async () => {
@@ -428,6 +474,31 @@ async function runAfkDailyForAccount({
                 playerState = await client.fetchPlayerState();
                 return { note: aRes.summary };
             }, notes);
+        }
+
+        // Ca 21:15 VN: vừa nhận +60 SP (21h-24h) -> xả thể lực Săn Mảnh (mục tiêu + default, không tự học thuật)
+        if (resolvedSlot === "night_sp_arena" && cfg.huntFragments) {
+            await runStepSafe("Săn mảnh 21:15", runAfkFragmentHunt, notes);
+        }
+
+        if (cfg.autoClaim) {
+            const c = await runClaimAllReady(client, configs, playerState, notes);
+            playerState = c.playerState;
+            if (c.dailyWelfare) latestWelfare = c.dailyWelfare;
+        }
+    }
+
+    // =========================================================================
+    // CA SĂN MẢNH XẢ THỂ LỰC: 17:15 VN (afternoon_hunt) & 23:15 VN (late_night_hunt)
+    // Chỉ săn mảnh mục tiêu & mảnh default (KHÔNG gọi upgradeHero -> không tự học thuật)
+    // =========================================================================
+    else if (resolvedSlot === "afternoon_hunt" || resolvedSlot === "late_night_hunt") {
+        if (cfg.huntFragments) {
+            await runStepSafe(
+                resolvedSlot === "afternoon_hunt" ? "Săn mảnh 17:15" : "Săn mảnh 23:15",
+                runAfkFragmentHunt,
+                notes
+            );
         }
 
         if (cfg.autoClaim) {

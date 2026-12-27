@@ -18,10 +18,12 @@ on:
           - noon_sp_arena
           - afternoon_arena
           - mid_afternoon_arena
+          - afternoon_hunt
           - evening_sp_arena
           - guild_war_boss
           - night_sp_arena
           - final_sweep
+          - late_night_hunt
         default: auto
       target_account_id:
         description: 'ID tài khoản cần chạy (để trống = chạy các tài khoản đang bật AFK Daily trên web)'

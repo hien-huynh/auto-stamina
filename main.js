@@ -307,7 +307,7 @@ async function runAccountSession(account, configs, sbCatalogMap, runOpts = {}) {
             return;
         }
 
-        // Chế độ Tự động hoàn thành nhiệm vụ hàng ngày (AFK Full Daily — 10 ca theo giờ VN)
+        // Chế độ Tự động hoàn thành nhiệm vụ hàng ngày (AFK Full Daily — 12 ca theo giờ VN)
         if (runMode === "afk_daily") {
             const slotName = parseAfkSlotFromInput(runOpts.afkSlot, runOpts.sweepTasks);
             const cfgMap = (runOpts.afkConfigMap && typeof runOpts.afkConfigMap === "object") ? runOpts.afkConfigMap : {};
@@ -316,9 +316,14 @@ async function runAccountSession(account, configs, sbCatalogMap, runOpts = {}) {
                 client,
                 account,
                 configs,
+                sbCatalogMap,
+                supabase,
                 playerState,
                 heros,
+                lineupCsv,
                 ownedItems,
+                ownedEquips,
+                collectedMap,
                 afkConfig: accAfkCfg,
                 slot: slotName
             });
@@ -339,7 +344,7 @@ async function runAccountSession(account, configs, sbCatalogMap, runOpts = {}) {
                 finished_at: new Date().toISOString(),
                 sp_before: spBefore,
                 sp_after: spAfter,
-                collected: [],
+                collected: Object.values(collectedMap),
                 status: "success",
                 summary: afkOut.summary
             });
