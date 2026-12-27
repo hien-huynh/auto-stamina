@@ -468,16 +468,13 @@ async function runAfkDailyForAccount({
     }
 
     // =========================================================================
-    // CA 10: 22:00 VN — CHỐT SỔ CUỐI NGÀY
-    // Nhận trước NV đã xong -> Kiểm tra thiếu ải Thường (#3)/Tinh Anh (#4)/Anh Hùng (#5)
-    // -> Càn quét bù chương 3★ ĐÃ MỞ cuối cùng -> Vét cạn Đấu Trường (tối đa 5 vòng tới 20/20)
-    // -> Nhận sạch toàn bộ NV Hàng Ngày & Phúc Lợi Ngày!
+    // CA 10: 22:15 VN (10h TỐI) — TỔNG KIỂM TRA & CHỐT SỔ TOÀN BỘ MỌI THỨ
+    // Nguyên tắc: KIỂM TRA TRƯỚC KHI LÀM — mục nào đã đủ trên server tự bỏ qua ngay;
+    // thiếu mục nào làm bù đúng phần thiếu; thiếu thể lực khi càn quét / đánh NV / quét ải -> tự mua SP từng lượt 1!
+    // (Vẫn bỏ qua Tháp Vô Tận #20 theo yêu cầu.)
     // =========================================================================
     else if (resolvedSlot === "final_sweep") {
-        if (cfg.freeBronzeBox) {
-            await runStepSafe("Rương đồng free (vét)", () => tryOpenOneFreeBronzeBox(client, configs), notes);
-        }
-
+        // 1. Nhận trước toàn bộ NV & Phúc lợi đã hoàn thành (cộng thêm SP / Thẻ / Vàng trước khi kiểm tra bù)
         if (cfg.autoClaim) {
             const c1 = await runClaimAllReady(client, configs, playerState, notes);
             playerState = c1.playerState;
@@ -485,8 +482,111 @@ async function runAfkDailyForAccount({
             await refreshOwnedItems();
         }
 
+        // 2. Kiểm tra Điểm danh hàng ngày
+        await runStepSafe("Kiểm tra Điểm danh", () => runDailySignIn(client), notes);
+
+        // 3. Kiểm tra Mua SP 5/5 -> nếu thiếu thì mua bù + nhận ngay Phúc Lợi SP (kind=1020)
+        if (cfg.buySp5) {
+            await runStepSafe("Kiểm tra Mua SP 5/5", async () => {
+                const st = await client.fetchSpBuyStatus(configs.spBuyTiers, playerState.vipLv);
+                const need = Math.max(0, 5 - (Number(st.boughtToday) || 0));
+                if (need <= 0) {
+                    console.log(`[AFK-22H] Mua SP đã đủ ${st.boughtToday}/5 -> Bỏ qua.`);
+                    return null;
+                }
+                const bRes = await client.buyStaminaTimes(need, configs.spBuyTiers, playerState);
+                if (bRes && bRes.playerState) playerState = bRes.playerState;
+                return bRes && bRes.bought > 0 ? { note: `Bù mua SP ${bRes.bought} lượt (+${bRes.totalSpAdded} SP)` } : null;
+            }, notes);
+
+            await runStepSafe("Kiểm tra Phúc Lợi SP", async () => {
+                const spW = await claimDailyWelfareByKinds(client, configs, playerState, [SP_WELFARE_KIND]);
+                if (spW && spW.playerState) playerState = spW.playerState;
+                if (spW && spW.dailyWelfare) latestWelfare = spW.dailyWelfare;
+                return spW && spW.claimedCount > 0 ? { note: `Nhận ${spW.claimedCount} mốc Phúc Lợi SP (SP=${playerState.sp})` } : null;
+            }, notes);
+        }
+
+        // 4. Kiểm tra Mua Vàng 5/5
+        if (cfg.buyGold5) {
+            await runStepSafe("Kiểm tra Mua Vàng 5/5", async () => {
+                const gSt = await client.fetchGoldBuyStatus(configs.goldBuyTiers, playerState.vipLv);
+                const need = Math.max(0, 5 - (Number(gSt.boughtToday) || 0));
+                if (need <= 0) {
+                    console.log(`[AFK-22H] Mua Vàng đã đủ ${gSt.boughtToday}/5 -> Bỏ qua.`);
+                    return null;
+                }
+                const gRes = await client.buyGoldTimes(need, configs.goldBuyTiers, playerState);
+                if (gRes && gRes.playerState) playerState = gRes.playerState;
+                return gRes && gRes.bought > 0 ? { note: `Bù mua Vàng ${gRes.bought} lượt` } : null;
+            }, notes);
+        }
+
+        // 5. Kiểm tra Rương Đồng miễn phí (0 Vàng, chỉ mở nếu < 5 và hết CD 10p)
+        if (cfg.freeBronzeBox) {
+            await runStepSafe("Kiểm tra Rương đồng free", () => tryOpenOneFreeBronzeBox(client, configs), notes);
+        }
+
+        // 6. Kiểm tra Chiếm cứ điểm #3 -> Thuê lính (#15) -> Nâng 3 kỹ năng (#7) -> 1 Xương Vĩ thú (#10)
         if (cfg.dailyMiscTasks) {
-            await runStepSafe("Quét bù ải Thường/TA/AH", async () => {
+            await runStepSafe("Kiểm tra Chiếm cứ điểm", async () => {
+                const occ = await runAutoOccupyBoneTreasureIf1AM(client, heros, configs.heroMap, { force: true });
+                return occ && occ.occupiedCount > 0 ? { note: `Bù chiếm CĐ +${occ.occupiedCount}` } : null;
+            }, notes);
+
+            await runStepSafe("Kiểm tra Thuê lính (#15)", () => runMercenaryHireDaily(client, heros, playerState), notes);
+            await runStepSafe("Kiểm tra Nâng 3 kỹ năng (#7)", () => runUpgradeSkill3Times(client, configs, heros, playerState), notes);
+            await refreshOwnedItems();
+            await runStepSafe("Kiểm tra Vĩ thú (#10)", () => runFeedBeastOneSmallBone(client, configs, heros, ownedItems, playerState), notes);
+            playerState = await client.fetchPlayerState();
+        }
+
+        // 7. Kiểm tra Học Viện Bí Kíp 50/50 (school1 10k Vàng)
+        if (cfg.school50) {
+            await runStepSafe("Kiểm tra Bí Kíp 50/50", async () => {
+                const doneToday = await getSchoolProgressToday(client, configs, playerState);
+                const remain = Math.max(0, 50 - doneToday);
+                if (remain <= 0) {
+                    console.log(`[AFK-22H] Học Viện Bí Kíp đã đủ ${doneToday}/50 -> Bỏ qua.`);
+                    return null;
+                }
+                const sOut = await runNinjaSchoolTask(client, configs, playerState, { count: remain });
+                if (sOut && sOut.playerState) playerState = sOut.playerState;
+                return sOut && sOut.completed > 0 ? { note: `Bù Bí kíp +${sOut.completed} (${doneToday + sOut.completed}/50)` } : null;
+            }, notes);
+        }
+
+        // 8. Kiểm tra & càn quét bù tất cả khu vực còn lượt (Rừng / Thí Luyện / Vĩ Thú / Tranh Bá) — thiếu SP tự mua 1-lần-1!
+        if (cfg.sweepAll) {
+            await runStepSafe("Kiểm tra Càn quét tất cả", async () => {
+                const sw = await runSweepTask(client, configs, playerState, "sweep_all", ownedItems, null, {
+                    autoBuySpOneByOne: true
+                });
+                if (sw && sw.playerState) playerState = sw.playerState;
+                return sw && sw.summary && !sw.summary.includes("Rừng: 0 | Thí luyện: 0 | Vĩ thú: 0 | Tranh bá: 0 quét/0 rương")
+                    ? { note: `Bù ${sw.summary}` }
+                    : null;
+            }, notes);
+        }
+
+        // 9. Kiểm tra & làm bù Nhiệm Vụ Ninja 25/25 (Vàng -> KC) — thiếu SP tự mua 1-lần-1!
+        if (cfg.ninjaMission25) {
+            await runStepSafe("Kiểm tra NV Ninja 25/25", async () => {
+                const nm = await runNinjaMissionTask(client, configs, playerState, heros, {
+                    count: 25,
+                    autoRefreshGold: true,
+                    autoRefreshStone: true,
+                    autoBuySpOneByOne: true
+                });
+                if (nm && nm.playerState) playerState = nm.playerState;
+                return nm && nm.completed > 0 ? { note: `Bù NV Ninja +${nm.completed}` } : null;
+            }, notes);
+        }
+
+        // 10. Kiểm tra & quét bù ải Thường (#3), Tinh Anh (#4), Anh Hùng (#5) tại chương 3★ mở cuối — thiếu SP tự mua 1-lần-1!
+        if (cfg.dailyMiscTasks) {
+            await runStepSafe("Kiểm tra Quét bù ải Thường/TA/AH", async () => {
+                await refreshOwnedItems();
                 const stOut = await sweepStoryChaptersForDailyMissions(client, configs, playerState, ownedItems, {
                     autoBuySpOneByOne: true
                 });
@@ -495,22 +595,40 @@ async function runAfkDailyForAccount({
             }, notes);
         }
 
-        if (cfg.crossBoss) {
-            await runStepSafe("Bù Boss Thế Giới", () => runCrossWorldBoss5Fights(client, heros), notes);
+        // 11. Kiểm tra Vòng Quay May Mắn 30/30 (đọc trực tiếp số lượt đã quay từ PlayerLuckyInfo trên server!)
+        if (cfg.luckyWheel30) {
+            await runStepSafe("Kiểm tra Vòng quay 30/30", async () => {
+                const lOut = await runLuckyWheelTask(client, configs, playerState, account, { count: 30 });
+                if (lOut && lOut.playerState) playerState = lOut.playerState;
+                if (lOut && lOut.luckySnapshot) luckySnapshot = lOut.luckySnapshot;
+                return lOut && lOut.spunCount > 0 ? { note: `Bù Vòng quay +${lOut.spunCount} (${lOut.usedToday}/30)` } : null;
+            }, notes);
         }
 
+        // 12. Kiểm tra Boss Thế Giới Liên SV 5/5 (miễn phí type=0)
+        if (cfg.crossBoss) {
+            await runStepSafe("Kiểm tra Boss Thế Giới 5/5", () => runCrossWorldBoss5Fights(client, heros), notes);
+        }
+
+        // 13. Kiểm tra Chiến Bang 4 lượt (nếu vẫn còn trong giờ chiến bang và còn lượt)
+        if (cfg.guildWar) {
+            await runStepSafe("Kiểm tra Chiến Bang", () => runGuildWar4Fights(client, configs, heros), notes);
+        }
+
+        // 14. Kiểm tra & vét Đấu Trường tới 20/20 cả 3 chế độ (tối đa 5 vòng, đủ 20/20 dừng ngay)
         if (cfg.arena20) {
-            await runStepSafe("Vét Đấu trường tới 20/20", async () => {
+            await runStepSafe("Kiểm tra & vét Đấu trường 20/20", async () => {
                 const aRes = await runAutoArenaMultiRounds(client, heros, configs.heroMap, {
                     modes: ["normal", "limited", "kage"],
                     maxRounds: 5,
                     ...arenaOptions
                 });
                 playerState = await client.fetchPlayerState();
-                return { note: aRes.summary };
+                return aRes && aRes.fought > 0 ? { note: aRes.summary } : null;
             }, notes);
         }
 
+        // 15. Chốt sổ nhận sạch toàn bộ Nhiệm Vụ Hàng Ngày & Phúc Lợi Ngày còn lại!
         if (cfg.autoClaim) {
             const c2 = await runClaimAllReady(client, configs, playerState, notes);
             playerState = c2.playerState;

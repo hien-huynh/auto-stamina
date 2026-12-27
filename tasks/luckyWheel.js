@@ -80,13 +80,21 @@ async function runLuckyWheelTask(client, configs, playerState, account, options 
         }
     }
 
+    // Gọi LuckyInfo & PlayerLuckyInfo giống luồng người thật để đồng bộ chính xác số lượt đã quay từ server (kể cả quay tay)
+    await client.postRpc("LuckyInfo", []);
+    const pLuckyRes = await client.postRpc("PlayerLuckyInfo", [luckyId]);
+    if (pLuckyRes.ok && pLuckyRes.data && typeof pLuckyRes.data === "object") {
+        const liveField = tab === 1 ? "gold" : (tab === 3 ? "item" : "stone");
+        if (pLuckyRes.data[liveField] !== undefined) {
+            const liveUsed = Number(pLuckyRes.data[liveField]) || 0;
+            usedToday = Math.max(usedToday, liveUsed);
+        }
+    }
+
     const remainToday = Math.max(0, LUCKY_DAILY_MAX - usedToday);
     const spinGoal = Math.min(reqCount, remainToday);
 
-    console.log(`\n[VONG-QUAY] Bắt đầu quay ID=${luckyId} (tab=${tab}) | Đã quay hôm nay: ${usedToday}/${LUCKY_DAILY_MAX} | Mục tiêu phiên này: ${spinGoal} lượt (delay ${LUCKY_SPIN_DELAY_MS}ms)`);
-
-    // Gọi LuckyInfo trước giống luồng người thật mở giao diện vòng quay
-    await client.postRpc("LuckyInfo", []);
+    console.log(`\n[VONG-QUAY] Bắt đầu quay ID=${luckyId} (tab=${tab}) | Đã quay hôm nay (server): ${usedToday}/${LUCKY_DAILY_MAX} | Mục tiêu phiên này: ${spinGoal} lượt (delay ${LUCKY_SPIN_DELAY_MS}ms)`);
 
     let spunCount = 0;
     let stopReason = "";
