@@ -28,9 +28,9 @@ const PLUNDER_CFG = {
     maxErrorsPerSession: 8
 };
 
-async function runAutoOccupyBoneTreasureIf1AM(client, sortedHeros, heroMap) {
+async function runAutoOccupyBoneTreasureIf1AM(client, sortedHeros, heroMap, opts = {}) {
     const vnTime = getVietnamTimeInfo();
-    const forceRun = process.env.FORCE_TREASURE === "1";
+    const forceRun = Boolean(opts && opts.force) || process.env.FORCE_TREASURE === "1";
     const is1AmWindow = vnTime.hour === 1;
     const is5AmWindow = vnTime.hour === 5 && vnTime.minute <= 30;
 
@@ -39,7 +39,7 @@ async function runAutoOccupyBoneTreasureIf1AM(client, sortedHeros, heroMap) {
         return;
     }
 
-    console.log(`\n[CU-DIEM] Giờ VN hiện tại: ${vnTime.formatted}${forceRun ? " (FORCE_TREASURE=1)" : ""} -> Đang kiểm tra cứ điểm...`);
+    console.log(`\n[CU-DIEM] Giờ VN hiện tại: ${vnTime.formatted}${forceRun ? " (FORCE/AFK)" : ""} -> Đang kiểm tra cứ điểm...`);
     let tRes = await client.postRpc("PlayerTreasure", []);
     if (!tRes.ok || !tRes.data) {
         console.log(`[CU-DIEM] Lỗi PlayerTreasure: ${tRes.error || "không có dữ liệu"}`);

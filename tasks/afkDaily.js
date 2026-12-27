@@ -1,0 +1,544 @@
+const { sleep } = require("../core/gameClient");
+const { runAutoOccupyBoneTreasureIf1AM } = require("./treasure");
+const { runAutoArenaMultiRounds } = require("./arena");
+const { runSweepTask, sweepStoryChaptersForDailyMissions } = require("./sweepDaily");
+const { runNinjaMissionTask } = require("./ninjaMission");
+const { runLuckyWheelTask } = require("./luckyWheel");
+const { runNinjaSchoolTask } = require("./ninjaSchool");
+const {
+    tryAutoClaimDailyFreeSp,
+    fetchDailyWelfare,
+    claimDailyWelfare,
+    claimDailyWelfareByKinds,
+    claimDailyMissions,
+    claimEarlyFreeDailyMissions
+} = require("./dailyWelfare");
+const {
+    runDailySignIn,
+    tryOpenOneFreeBronzeBox,
+    runMercenaryHireDaily,
+    runUpgradeSkill3Times,
+    runFeedBeastOneSmallBone,
+    runGuildWar4Fights,
+    runCrossWorldBoss5Fights
+} = require("./afkExtras");
+
+const AFK_CONFIG_PREFIX = "afk_daily_config_";
+const SP_WELFARE_KIND = 1020;     // Phúc Lợi Thể Lực (cộng thêm SP sau khi mua SP)
+const SCHOOL_WELFARE_KIND = 1010; // Phúc Lợi Học Viện Bí Kíp (mốc 50 lần)
+
+const AFK_DEFAULT_CONFIG = {
+    enabled: false,
+    buySp5: true,
+    buyGold5: true,
+    sweepAll: true,
+    ninjaMission25: true,
+    school50: true,
+    luckyWheel30: true,
+    freeBronzeBox: true,
+    dailyMiscTasks: true, // Chiếm cứ điểm #3 + Thuê lính + Nâng 3 kỹ năng + 1 Xương nhỏ vĩ thú + Quét bù ải 22h
+    arena20: true,
+    guildWar: true,
+    crossBoss: true,
+    autoClaim: true
+};
+
+const VALID_AFK_SLOTS = [
+    "morning_daily",
+    "gold_school_arena",
+    "boss_lucky_arena",
+    "noon_sp_arena",
+    "afternoon_arena",
+    "mid_afternoon_arena",
+    "evening_sp_arena",
+    "guild_war_boss",
+    "night_sp_arena",
+    "final_sweep"
+];
+
+const AFK_SLOT_LABELS = {
+    morning_daily: "Ca 07:20 (Dọn Daily Sáng)",
+    gold_school_arena: "Ca 08:30 (Vàng + Bí Kíp + ĐT)",
+    boss_lucky_arena: "Ca 10:00 (Boss TG + Quay + ĐT)",
+    noon_sp_arena: "Ca 12:30 (SP 12h + Rương + ĐT)",
+    afternoon_arena: "Ca 14:00 (Rương #5 + ĐT)",
+    mid_afternoon_arena: "Ca 16:30 (Đấu Trường Chiều)",
+    evening_sp_arena: "Ca 18:20 (SP 18h + ĐT)",
+    guild_war_boss: "Ca 19:15 (Chiến Bang + Boss TG)",
+    night_sp_arena: "Ca 21:10 (SP 21h + ĐT Tối)",
+    final_sweep: "Ca 22:00 (Chốt Sổ + Quét Bù + ĐT)"
+};
+
+function normalizeAfkConfig(raw) {
+    const src = (raw && typeof raw === "object") ? raw : {};
+    const out = { ...AFK_DEFAULT_CONFIG };
+    for (const k of Object.keys(AFK_DEFAULT_CONFIG)) {
+        if (src[k] !== undefined) out[k] = Boolean(src[k]);
+    }
+    return out;
+}
+
+function parseAfkSlotFromInput(rawSlot = "", rawSweepTasks = "") {
+    const direct = String(rawSlot || "").trim().toLowerCase();
+    if (direct && VALID_AFK_SLOTS.includes(direct)) return direct;
+
+    for (const part of String(rawSweepTasks || "").split(",")) {
+        const [k, v] = part.split("=").map((s) => String(s || "").trim().toLowerCase());
+        if (k === "slot" && VALID_AFK_SLOTS.includes(v)) return v;
+    }
+    return "auto";
+}
+
+function resolveAfkSlotByVnTime(nowMs = Date.now()) {
+    const vn = new Date(Number(nowMs) + 7 * 60 * 60 * 1000);
+    const mins = vn.getUTCHours() * 60 + vn.getUTCMinutes();
+
+    if (mins >= 6 * 60 + 50 && mins < 8 * 60 + 15) return "morning_daily";
+    if (mins >= 8 * 60 + 15 && mins < 9 * 60 + 45) return "gold_school_arena";
+    if (mins >= 9 * 60 + 45 && mins < 12 * 60) return "boss_lucky_arena";
+    if (mins >= 12 * 60 && mins < 13 * 60 + 45) return "noon_sp_arena";
+    if (mins >= 13 * 60 + 45 && mins < 16 * 60 + 5) return "afternoon_arena";
+    if (mins >= 16 * 60 + 5 && mins < 18 * 60 + 5) return "mid_afternoon_arena";
+    if (mins >= 18 * 60 + 5 && mins < 19 * 60 + 5) return "evening_sp_arena";
+    if (mins >= 19 * 60 + 5 && mins < 21 * 60) return "guild_war_boss";
+    if (mins >= 21 * 60 && mins < 21 * 60 + 50) return "night_sp_arena";
+    if (mins >= 21 * 60 + 50) return "final_sweep";
+    return "morning_daily";
+}
+
+async function getSchoolProgressToday(client, configs, playerState) {
+    try {
+        const w = await fetchDailyWelfare(client, configs, playerState);
+        const grp = (w && Array.isArray(w.groups))
+            ? w.groups.find((g) => Number(g.kind) === SCHOOL_WELFARE_KIND)
+            : null;
+        if (!grp || !Array.isArray(grp.items) || grp.items.length === 0) return 0;
+        let maxProc = 0;
+        for (const it of grp.items) {
+            maxProc = Math.max(maxProc, Number(it && it.process) || 0);
+        }
+        return maxProc;
+    } catch (_e) {
+        return 0;
+    }
+}
+
+async function runStepSafe(label, fn, notes) {
+    try {
+        const res = await fn();
+        if (res && typeof res === "string" && res.trim()) {
+            notes.push(res.trim());
+        } else if (res && res.note) {
+            notes.push(String(res.note).trim());
+        }
+        return res;
+    } catch (err) {
+        const msg = err && err.message ? err.message : String(err);
+        console.log(`[AFK-DAILY] [${label}] Lỗi ngoại lệ: ${msg} -> Tiếp tục tác vụ kế tiếp.`);
+        notes.push(`${label}: lỗi`);
+        return null;
+    }
+}
+
+async function runClaimAllReady(client, configs, playerState, notes) {
+    let curState = playerState;
+    let latestWelfare = null;
+
+    const mRes = await runStepSafe("Nhận NV Ngày", async () => {
+        const out = await claimDailyMissions(client, configs, curState, null);
+        if (out && out.playerState) curState = out.playerState;
+        if (out && out.dailyWelfare) latestWelfare = out.dailyWelfare;
+        return out && out.claimedCount > 0 ? { note: `Nhận ${out.claimedCount} NV ngày` } : null;
+    }, notes);
+
+    const wRes = await runStepSafe("Nhận Phúc Lợi", async () => {
+        const out = await claimDailyWelfare(client, configs, curState, null);
+        if (out && out.playerState) curState = out.playerState;
+        if (out && out.dailyWelfare) latestWelfare = out.dailyWelfare;
+        return out && out.claimedCount > 0 ? { note: `Nhận ${out.claimedCount} phúc lợi` } : null;
+    }, notes);
+
+    return { playerState: curState, dailyWelfare: latestWelfare, mRes, wRes };
+}
+
+/**
+ * Thực thi 1 ca trong lịch AFK Full Daily cho 1 tài khoản.
+ * Không đụng vào Tháp Vô Tận (#20), không dùng Vàng mở Rương Đồng, không dùng KC mua Thẻ Càn Quét / Boss Tinh Anh.
+ */
+async function runAfkDailyForAccount({
+    client,
+    account,
+    configs,
+    playerState: initPlayerState,
+    heros,
+    ownedItems,
+    afkConfig,
+    slot = "auto",
+    arenaOptions = {}
+}) {
+    const cfg = normalizeAfkConfig(afkConfig);
+    const resolvedSlot = VALID_AFK_SLOTS.includes(slot) ? slot : resolveAfkSlotByVnTime();
+    const slotLabel = AFK_SLOT_LABELS[resolvedSlot] || resolvedSlot;
+
+    let playerState = initPlayerState;
+    let latestWelfare = null;
+    let luckySnapshot = null;
+    const notes = [];
+
+    console.log(`\n==================================================`);
+    console.log(`[AFK-DAILY] Khởi chạy ${slotLabel} (slot=${resolvedSlot}) cho [${account && account.label ? account.label : "Account"}]`);
+    console.log(`==================================================`);
+
+    // Helper: làm mới túi đồ cho Thẻ Càn Quét / Xương Thú Nhỏ sau khi nhận thưởng
+    const refreshOwnedItems = async () => {
+        try {
+            const bagRes = await client.postRpc("BagInfo", []);
+            if (bagRes.ok && bagRes.data && bagRes.data.items) {
+                for (const k of Object.keys(ownedItems)) delete ownedItems[k];
+                for (const key in bagRes.data.items) {
+                    const it = bagRes.data.items[key];
+                    if (it && it.item_id) ownedItems[Number(it.item_id)] = Number(it.amount) || 0;
+                }
+            }
+        } catch (_e) {}
+    };
+
+    // Tự động nhận SP miễn phí nếu đang rơi đúng khung 12h-14h / 18h-20h / 21h-24h
+    await runStepSafe("SP miễn phí", async () => {
+        const spRes = await tryAutoClaimDailyFreeSp(client, configs, playerState);
+        if (spRes && spRes.claimed) {
+            if (spRes.playerState) playerState = spRes.playerState;
+            return { note: `Nhận SP (${spRes.slot ? spRes.slot.label : "free"}) +${spRes.addedSp}` };
+        }
+        return null;
+    }, notes);
+
+    // =========================================================================
+    // CA 1: 07:20 VN — DỌN DAILY SÁNG
+    // Điểm danh -> Nhận sớm VIP/Thẻ -> Chiếm cứ điểm #3 -> Thuê lính (SAU cứ điểm)
+    // -> Rương Đồng free #1 -> Mua SP 5/5 -> Nhận Phúc Lợi SP (kind=1020)
+    // -> Càn quét tất cả (tự mua SP 1-lần-1) -> Nhiệm vụ Ninja 25/25 (Vàng -> KC, mua SP 1-lần-1)
+    // -> Nhận thưởng NV & Phúc Lợi
+    // =========================================================================
+    if (resolvedSlot === "morning_daily") {
+        await runStepSafe("Điểm danh", () => runDailySignIn(client), notes);
+
+        if (cfg.autoClaim) {
+            await runStepSafe("Nhận sớm thẻ VIP", async () => {
+                const early = await claimEarlyFreeDailyMissions(client, configs, playerState);
+                if (early && early.playerState) playerState = early.playerState;
+                if (early && early.dailyWelfare) latestWelfare = early.dailyWelfare;
+                if (early && early.claimedCount > 0) {
+                    await refreshOwnedItems();
+                    return { note: `Nhận sớm ${early.claimedCount} NV thẻ/VIP` };
+                }
+                return null;
+            }, notes);
+        }
+
+        if (cfg.dailyMiscTasks) {
+            // BẮT BUỘC: Chiếm cứ điểm lượt 3 TRƯỚC, sau đó mới Cử lính đánh thuê!
+            await runStepSafe("Chiếm cứ điểm #3", async () => {
+                const occ = await runAutoOccupyBoneTreasureIf1AM(client, heros, configs.heroMap, { force: true });
+                if (occ && occ.occupiedCount > 0) return { note: `Chiếm CĐ +${occ.occupiedCount}` };
+                return null;
+            }, notes);
+
+            await runStepSafe("Cử lính đánh thuê", () => runMercenaryHireDaily(client, heros, playerState), notes);
+        }
+
+        if (cfg.freeBronzeBox) {
+            await runStepSafe("Rương đồng free", () => tryOpenOneFreeBronzeBox(client, configs), notes);
+        }
+
+        if (cfg.buySp5) {
+            await runStepSafe("Mua SP 5/5", async () => {
+                const st = await client.fetchSpBuyStatus(configs.spBuyTiers, playerState.vipLv);
+                const need = Math.max(0, 5 - (Number(st.boughtToday) || 0));
+                if (need <= 0) {
+                    console.log(`[AFK-DAILY] Đã mua đủ ${st.boughtToday}/5 lượt SP hôm nay -> Bỏ qua.`);
+                    return null;
+                }
+                const bRes = await client.buyStaminaTimes(need, configs.spBuyTiers, playerState);
+                if (bRes && bRes.playerState) playerState = bRes.playerState;
+                if (bRes && bRes.bought > 0) {
+                    return { note: `Mua SP ${bRes.bought} lượt (+${bRes.totalSpAdded} SP)` };
+                }
+                return null;
+            }, notes);
+
+            // Nhận NGAY toàn bộ Phúc Lợi Thể Lực (kind = 1020) để cộng thêm SP trước khi Càn Quét Tất Cả!
+            await runStepSafe("Nhận Phúc Lợi SP", async () => {
+                const spW = await claimDailyWelfareByKinds(client, configs, playerState, [SP_WELFARE_KIND]);
+                if (spW && spW.playerState) playerState = spW.playerState;
+                if (spW && spW.dailyWelfare) latestWelfare = spW.dailyWelfare;
+                if (spW && spW.claimedCount > 0) {
+                    return { note: `Nhận ${spW.claimedCount} mốc Phúc Lợi SP (SP=${playerState.sp})` };
+                }
+                return null;
+            }, notes);
+        }
+
+        if (cfg.sweepAll) {
+            await runStepSafe("Càn quét tất cả", async () => {
+                const sw = await runSweepTask(client, configs, playerState, "sweep_all", ownedItems, null, {
+                    autoBuySpOneByOne: true
+                });
+                if (sw && sw.playerState) playerState = sw.playerState;
+                return { note: sw && sw.summary ? sw.summary : "Càn quét xong" };
+            }, notes);
+        }
+
+        if (cfg.ninjaMission25) {
+            await runStepSafe("Nhiệm vụ Ninja 25/25", async () => {
+                const nm = await runNinjaMissionTask(client, configs, playerState, heros, {
+                    count: 25,
+                    autoRefreshGold: true,
+                    autoRefreshStone: true,
+                    autoBuySpOneByOne: true
+                });
+                if (nm && nm.playerState) playerState = nm.playerState;
+                return { note: nm && nm.summary ? nm.summary : "NV Ninja xong" };
+            }, notes);
+        }
+
+        if (cfg.autoClaim) {
+            const c = await runClaimAllReady(client, configs, playerState, notes);
+            playerState = c.playerState;
+            if (c.dailyWelfare) latestWelfare = c.dailyWelfare;
+        }
+    }
+
+    // =========================================================================
+    // CA 2: 08:30 VN — MUA VÀNG 5/5 + BÍ KÍP 50/50 + NÂNG 3 SKILL + 1 XƯƠNG VĨ THÚ + RƯƠNG #2 + ĐT 3 VÒNG
+    // =========================================================================
+    else if (resolvedSlot === "gold_school_arena") {
+        if (cfg.freeBronzeBox) {
+            await runStepSafe("Rương đồng free", () => tryOpenOneFreeBronzeBox(client, configs), notes);
+        }
+
+        if (cfg.buyGold5) {
+            await runStepSafe("Mua Vàng 5/5", async () => {
+                const gSt = await client.fetchGoldBuyStatus(configs.goldBuyTiers, playerState.vipLv);
+                const need = Math.max(0, 5 - (Number(gSt.boughtToday) || 0));
+                if (need <= 0) {
+                    console.log(`[AFK-DAILY] Đã mua đủ ${gSt.boughtToday}/5 lượt Vàng hôm nay -> Bỏ qua.`);
+                    return null;
+                }
+                const gRes = await client.buyGoldTimes(need, configs.goldBuyTiers, playerState);
+                if (gRes && gRes.playerState) playerState = gRes.playerState;
+                if (gRes && gRes.bought > 0) {
+                    return { note: `Mua Vàng ${gRes.bought} lượt` };
+                }
+                return null;
+            }, notes);
+        }
+
+        if (cfg.school50) {
+            await runStepSafe("Học Viện Bí Kíp 50/50", async () => {
+                const doneToday = await getSchoolProgressToday(client, configs, playerState);
+                const remain = Math.max(0, 50 - doneToday);
+                if (remain <= 0) {
+                    console.log(`[AFK-DAILY] Học Viện Bí Kíp đã đạt ${doneToday}/50 lần hôm nay -> Bỏ qua.`);
+                    return null;
+                }
+                const sOut = await runNinjaSchoolTask(client, configs, playerState, { count: remain });
+                if (sOut && sOut.playerState) playerState = sOut.playerState;
+                return { note: `Bí kíp +${sOut.completed} (${doneToday + sOut.completed}/50)` };
+            }, notes);
+        }
+
+        if (cfg.dailyMiscTasks) {
+            await runStepSafe("Nâng 3 kỹ năng", () => runUpgradeSkill3Times(client, configs, heros, playerState), notes);
+            await refreshOwnedItems();
+            await runStepSafe("Vĩ thú 1 xương nhỏ", () => runFeedBeastOneSmallBone(client, configs, heros, ownedItems, playerState), notes);
+            playerState = await client.fetchPlayerState();
+        }
+
+        if (cfg.arena20) {
+            await runStepSafe("Đấu trường 3 vòng", async () => {
+                const aRes = await runAutoArenaMultiRounds(client, heros, configs.heroMap, {
+                    modes: ["normal", "limited", "kage"],
+                    maxRounds: 3,
+                    ...arenaOptions
+                });
+                playerState = await client.fetchPlayerState();
+                return { note: aRes.summary };
+            }, notes);
+        }
+
+        if (cfg.autoClaim) {
+            const c = await runClaimAllReady(client, configs, playerState, notes);
+            playerState = c.playerState;
+            if (c.dailyWelfare) latestWelfare = c.dailyWelfare;
+        }
+    }
+
+    // =========================================================================
+    // CA 3: 10:00 VN — RƯƠNG #3 + VÒNG QUAY 30/30 + BOSS THẾ GIỚI 5/5 + ĐT 3 VÒNG
+    // =========================================================================
+    else if (resolvedSlot === "boss_lucky_arena") {
+        if (cfg.freeBronzeBox) {
+            await runStepSafe("Rương đồng free", () => tryOpenOneFreeBronzeBox(client, configs), notes);
+        }
+
+        if (cfg.luckyWheel30) {
+            await runStepSafe("Vòng quay 30/30", async () => {
+                const lOut = await runLuckyWheelTask(client, configs, playerState, account, { count: 30 });
+                if (lOut && lOut.playerState) playerState = lOut.playerState;
+                if (lOut && lOut.luckySnapshot) luckySnapshot = lOut.luckySnapshot;
+                return lOut && lOut.spunCount > 0 ? { note: `Vòng quay +${lOut.spunCount} (${lOut.usedToday}/30)` } : null;
+            }, notes);
+        }
+
+        if (cfg.crossBoss) {
+            await runStepSafe("Boss Thế Giới 5/5", () => runCrossWorldBoss5Fights(client, heros), notes);
+        }
+
+        if (cfg.arena20) {
+            await runStepSafe("Đấu trường 3 vòng", async () => {
+                const aRes = await runAutoArenaMultiRounds(client, heros, configs.heroMap, {
+                    modes: ["normal", "limited", "kage"],
+                    maxRounds: 3,
+                    ...arenaOptions
+                });
+                playerState = await client.fetchPlayerState();
+                return { note: aRes.summary };
+            }, notes);
+        }
+
+        if (cfg.autoClaim) {
+            const c = await runClaimAllReady(client, configs, playerState, notes);
+            playerState = c.playerState;
+            if (c.dailyWelfare) latestWelfare = c.dailyWelfare;
+        }
+    }
+
+    // =========================================================================
+    // CA 4, 5, 6, 7, 9: RƯƠNG FREE (nếu < 5) + ĐT 3 VÒNG + NHẬN THƯỞNG
+    // =========================================================================
+    else if (
+        resolvedSlot === "noon_sp_arena" ||
+        resolvedSlot === "afternoon_arena" ||
+        resolvedSlot === "mid_afternoon_arena" ||
+        resolvedSlot === "evening_sp_arena" ||
+        resolvedSlot === "night_sp_arena"
+    ) {
+        if (cfg.freeBronzeBox && resolvedSlot !== "evening_sp_arena" && resolvedSlot !== "night_sp_arena") {
+            await runStepSafe("Rương đồng free", () => tryOpenOneFreeBronzeBox(client, configs), notes);
+        }
+
+        if (cfg.arena20) {
+            await runStepSafe("Đấu trường 3 vòng", async () => {
+                const aRes = await runAutoArenaMultiRounds(client, heros, configs.heroMap, {
+                    modes: ["normal", "limited", "kage"],
+                    maxRounds: 3,
+                    ...arenaOptions
+                });
+                playerState = await client.fetchPlayerState();
+                return { note: aRes.summary };
+            }, notes);
+        }
+
+        if (cfg.autoClaim) {
+            const c = await runClaimAllReady(client, configs, playerState, notes);
+            playerState = c.playerState;
+            if (c.dailyWelfare) latestWelfare = c.dailyWelfare;
+        }
+    }
+
+    // =========================================================================
+    // CA 8: 19:15 VN — CHIẾN BANG 4 LƯỢT (ĐÁNH TỪ CUỐI BANG ĐỊCH LÊN) + BÙ BOSS TG (KHÔNG ĐÁNH ĐẤU TRƯỜNG)
+    // =========================================================================
+    else if (resolvedSlot === "guild_war_boss") {
+        if (cfg.guildWar) {
+            await runStepSafe("Chiến Bang 4 lượt", () => runGuildWar4Fights(client, configs, heros), notes);
+        }
+
+        if (cfg.crossBoss) {
+            await runStepSafe("Bù Boss Thế Giới", () => runCrossWorldBoss5Fights(client, heros), notes);
+        }
+
+        if (cfg.autoClaim) {
+            const c = await runClaimAllReady(client, configs, playerState, notes);
+            playerState = c.playerState;
+            if (c.dailyWelfare) latestWelfare = c.dailyWelfare;
+        }
+    }
+
+    // =========================================================================
+    // CA 10: 22:00 VN — CHỐT SỔ CUỐI NGÀY
+    // Nhận trước NV đã xong -> Kiểm tra thiếu ải Thường (#3)/Tinh Anh (#4)/Anh Hùng (#5)
+    // -> Càn quét bù chương 3★ ĐÃ MỞ cuối cùng -> Vét cạn Đấu Trường (tối đa 5 vòng tới 20/20)
+    // -> Nhận sạch toàn bộ NV Hàng Ngày & Phúc Lợi Ngày!
+    // =========================================================================
+    else if (resolvedSlot === "final_sweep") {
+        if (cfg.freeBronzeBox) {
+            await runStepSafe("Rương đồng free (vét)", () => tryOpenOneFreeBronzeBox(client, configs), notes);
+        }
+
+        if (cfg.autoClaim) {
+            const c1 = await runClaimAllReady(client, configs, playerState, notes);
+            playerState = c1.playerState;
+            if (c1.dailyWelfare) latestWelfare = c1.dailyWelfare;
+            await refreshOwnedItems();
+        }
+
+        if (cfg.dailyMiscTasks) {
+            await runStepSafe("Quét bù ải Thường/TA/AH", async () => {
+                const stOut = await sweepStoryChaptersForDailyMissions(client, configs, playerState, ownedItems, {
+                    autoBuySpOneByOne: true
+                });
+                if (stOut && stOut.playerState) playerState = stOut.playerState;
+                return stOut && stOut.note ? { note: stOut.note } : null;
+            }, notes);
+        }
+
+        if (cfg.crossBoss) {
+            await runStepSafe("Bù Boss Thế Giới", () => runCrossWorldBoss5Fights(client, heros), notes);
+        }
+
+        if (cfg.arena20) {
+            await runStepSafe("Vét Đấu trường tới 20/20", async () => {
+                const aRes = await runAutoArenaMultiRounds(client, heros, configs.heroMap, {
+                    modes: ["normal", "limited", "kage"],
+                    maxRounds: 5,
+                    ...arenaOptions
+                });
+                playerState = await client.fetchPlayerState();
+                return { note: aRes.summary };
+            }, notes);
+        }
+
+        if (cfg.autoClaim) {
+            const c2 = await runClaimAllReady(client, configs, playerState, notes);
+            playerState = c2.playerState;
+            if (c2.dailyWelfare) latestWelfare = c2.dailyWelfare;
+        }
+    }
+
+    await sleep(250);
+    const summary = `[AFK ${slotLabel}] ${notes.length > 0 ? notes.join(" | ") : "Đã hoàn tất (không có mục mới cần chạy)"}`;
+    console.log(`\n[AFK-DAILY] Hoàn tất: ${summary}`);
+
+    return {
+        slot: resolvedSlot,
+        slotLabel,
+        playerState,
+        dailyWelfare: latestWelfare,
+        luckySnapshot,
+        notes,
+        summary
+    };
+}
+
+module.exports = {
+    AFK_CONFIG_PREFIX,
+    AFK_DEFAULT_CONFIG,
+    VALID_AFK_SLOTS,
+    AFK_SLOT_LABELS,
+    normalizeAfkConfig,
+    parseAfkSlotFromInput,
+    resolveAfkSlotByVnTime,
+    runAfkDailyForAccount
+};

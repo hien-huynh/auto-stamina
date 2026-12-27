@@ -179,6 +179,27 @@ async function upsertAppSetting(key, value) {
     }
 }
 
+async function getAppSettingsByPrefix(prefix = "") {
+    if (!hasConfig()) return Object.create(null);
+    try {
+        const filter = prefix ? `key=like.${encodeURIComponent(prefix)}*&` : "";
+        const rows = await sbRequest(`app_settings?${filter}select=key,value,updated_at`);
+        const out = Object.create(null);
+        for (const r of (Array.isArray(rows) ? rows : [])) {
+            if (!r || !r.key) continue;
+            let val = r.value;
+            if (typeof val === "string") {
+                try { val = JSON.parse(val); } catch (_e) {}
+            }
+            out[String(r.key)] = val;
+        }
+        return out;
+    } catch (err) {
+        console.log(`[SB-WARN] Không thể đọc app_settings (${prefix}): ${err.message}`);
+        return Object.create(null);
+    }
+}
+
 module.exports = {
     hasConfig,
     getActiveAccounts,
@@ -186,6 +207,7 @@ module.exports = {
     updateAccountSnapshot,
     replaceArenaTop20Entries,
     upsertAppSetting,
+    getAppSettingsByPrefix,
     getFragmentCatalogMap,
     getHuntTargets,
     getDefaultFragments,

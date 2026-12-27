@@ -1,0 +1,65 @@
+name: Auto AFK Full Daily
+
+on:
+  schedule:
+    # 10 phiên theo giờ Việt Nam (UTC+7) -> UTC:
+    - cron: '20 0 * * *'   # 07:20 VN: morning_daily (Điểm danh, Cứ điểm #3, Thuê lính, Rương #1, Mua SP 5 + Phúc lợi SP, Càn quét tất cả, NV Ninja 25/25)
+    - cron: '30 1 * * *'   # 08:30 VN: gold_school_arena (Rương #2, Mua Vàng 5, Bí Kíp 50/50, Nâng 3 Skill, 1 Xương Vĩ Thú, ĐT 3 vòng)
+    - cron: '0 3 * * *'    # 10:00 VN: boss_lucky_arena (Rương #3, Vòng Quay 30/30, Boss TG 5/5, ĐT 3 vòng)
+    - cron: '30 5 * * *'   # 12:30 VN: noon_sp_arena (SP 12h +120, Rương #4, ĐT 3 vòng)
+    - cron: '0 7 * * *'    # 14:00 VN: afternoon_arena (Rương #5, ĐT 3 vòng)
+    - cron: '30 9 * * *'   # 16:30 VN: mid_afternoon_arena (Rương vét nếu thiếu, ĐT 3 vòng)
+    - cron: '20 11 * * *'  # 18:20 VN: evening_sp_arena (SP 18h +60, ĐT 3 vòng - nghỉ trước 19:55)
+    - cron: '15 12 * * *'  # 19:15 VN: guild_war_boss (Chiến Bang 4 lượt đánh từ dưới lên + Bù Boss TG, KHÔNG đánh ĐT)
+    - cron: '10 14 * * *'  # 21:10 VN: night_sp_arena (SP 21h +60, ĐT 3 vòng sau giờ tổng kết 20h-21h)
+    - cron: '0 15 * * *'   # 22:00 VN: final_sweep (Nhận NV -> Quét bù ải Thường/TA/AH đã mở 3★ -> Vét ĐT 20/20 -> Nhận sạch NV & Phúc lợi)
+  workflow_dispatch:
+    inputs:
+      afk_slot:
+        description: 'Ca AFK cần chạy (auto = tự nhận theo giờ VN)'
+        required: false
+        type: choice
+        options:
+          - auto
+          - morning_daily
+          - gold_school_arena
+          - boss_lucky_arena
+          - noon_sp_arena
+          - afternoon_arena
+          - mid_afternoon_arena
+          - evening_sp_arena
+          - guild_war_boss
+          - night_sp_arena
+          - final_sweep
+        default: auto
+      target_account_id:
+        description: 'ID tài khoản cần chạy (để trống = chạy các tài khoản đang bật AFK Daily trên web)'
+        required: false
+        type: string
+        default: ''
+
+jobs:
+  afk_daily:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    concurrency:
+      group: afk-daily-${{ inputs.target_account_id || 'all' }}
+      cancel-in-progress: false
+    steps:
+      - name: Tải code từ repo
+        uses: actions/checkout@v4
+
+      - name: Cài đặt Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Chạy Auto AFK Full Daily
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          GAME_SERVER_URL: ${{ secrets.GAME_SERVER_URL }}
+          RUN_MODE: afk_daily
+          AFK_SLOT: ${{ inputs.afk_slot || 'auto' }}
+          TARGET_ACCOUNT_ID: ${{ inputs.target_account_id || '' }}
+        run: node main.js

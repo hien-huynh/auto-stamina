@@ -232,7 +232,30 @@ async function openFightGoView(client, stageId, diffCode) {
     };
 }
 
-async function sweepSpecialGroups({ client, configs, playerState, starMap, serverClock, ticketState, sweepCosts, tag, diffCode, groups }) {
+async function tryBuyOneSpIfNeeded(client, configs, playerState, spCost, tag) {
+    if (spCost <= 0 || playerState.sp >= spCost) return true;
+    let safety = 0;
+    while (playerState.sp < spCost && safety < 15) {
+        safety++;
+        console.log(`[${tag}] Thiếu Thể Lực (${playerState.sp}/${spCost} SP) -> Tự mua thêm ĐÚNG 1 lượt Thể Lực rồi càn quét tiếp...`);
+        const buyRes = await client.buyStaminaTimes(1, (configs && configs.spBuyTiers) || [], playerState);
+        if (buyRes && buyRes.playerState) {
+            playerState.sp = buyRes.playerState.sp;
+            playerState.stone = buyRes.playerState.stone;
+            playerState.gold = buyRes.playerState.gold;
+            playerState.teamLv = buyRes.playerState.teamLv;
+            playerState.vipLv = buyRes.playerState.vipLv;
+            playerState.rawAttr = buyRes.playerState.rawAttr;
+        }
+        if (!buyRes || buyRes.bought <= 0) {
+            console.log(`[${tag}] Không thể mua thêm Thể Lực (hết lượt hoặc không đủ KC) -> Dừng.`);
+            return false;
+        }
+    }
+    return playerState.sp >= spCost;
+}
+
+async function sweepSpecialGroups({ client, configs, playerState, starMap, serverClock, ticketState, sweepCosts, tag, diffCode, groups, autoBuySpOneByOne = false }) {
     const { chapterMap } = configs;
     const { specialItemId, specialItemCost } = sweepCosts;
     let totalSweeps = 0;
@@ -313,8 +336,13 @@ async function sweepSpecialGroups({ client, configs, playerState, starMap, serve
 
             // Kiểm tra điều kiện ngay trên FightGoView trước khi bấm nút Càn Quét (giống hệt client)
             if (spCost > 0 && playerState.sp < spCost) {
-                console.log(`[${tag}] ${grp.name} (ải ${targetStageId}): Không đủ Thể Lực (${playerState.sp}/${spCost} SP) -> Đóng bảng ải.`);
-                break;
+                if (autoBuySpOneByOne) {
+                    const boughtOk = await tryBuyOneSpIfNeeded(client, configs, playerState, spCost, `${tag} ${grp.name}`);
+                    if (!boughtOk) break;
+                } else {
+                    console.log(`[${tag}] ${grp.name} (ải ${targetStageId}): Không đủ Thể Lực (${playerState.sp}/${spCost} SP) -> Đóng bảng ải.`);
+                    break;
+                }
             }
             if (!ticketState.hasEnough(specialItemId, specialItemCost)) {
                 ticketState.markOutOfTickets(tag, specialItemId, specialItemCost);
@@ -355,7 +383,7 @@ async function sweepSpecialGroups({ client, configs, playerState, starMap, serve
     return { totalSweeps };
 }
 
-async function sweepSanBat(client, configs, playerState, starMap, serverClock, ticketState, sweepCosts) {
+async function sweepSanBat(client, configs, playerState, starMap, serverClock, ticketState, sweepCosts, options = {}) {
     return sweepSpecialGroups({
         client,
         configs,
@@ -366,11 +394,12 @@ async function sweepSanBat(client, configs, playerState, starMap, serverClock, t
         sweepCosts,
         tag: "SWEEP-SAN-BAT",
         diffCode: 5,
-        groups: SAN_BAT_GROUPS
+        groups: SAN_BAT_GROUPS,
+        autoBuySpOneByOne: Boolean(options && options.autoBuySpOneByOne)
     });
 }
 
-async function sweepThiLuyen(client, configs, playerState, starMap, serverClock, ticketState, sweepCosts) {
+async function sweepThiLuyen(client, configs, playerState, starMap, serverClock, ticketState, sweepCosts, options = {}) {
     return sweepSpecialGroups({
         client,
         configs,
@@ -381,11 +410,12 @@ async function sweepThiLuyen(client, configs, playerState, starMap, serverClock,
         sweepCosts,
         tag: "SWEEP-THI-LUYEN",
         diffCode: 4,
-        groups: THI_LUYEN_GROUPS
+        groups: THI_LUYEN_GROUPS,
+        autoBuySpOneByOne: Boolean(options && options.autoBuySpOneByOne)
     });
 }
 
-async function sweepViThu(client, configs, playerState, starMap, serverClock, ticketState, sweepCosts) {
+async function sweepViThu(client, configs, playerState, starMap, serverClock, ticketState, sweepCosts, options = {}) {
     return sweepSpecialGroups({
         client,
         configs,
@@ -396,7 +426,8 @@ async function sweepViThu(client, configs, playerState, starMap, serverClock, ti
         sweepCosts,
         tag: "SWEEP-VI-THU",
         diffCode: 8,
-        groups: VI_THU_GROUPS
+        groups: VI_THU_GROUPS,
+        autoBuySpOneByOne: Boolean(options && options.autoBuySpOneByOne)
     });
 }
 
@@ -597,7 +628,7 @@ async function sweepTranhBa(client, playerState, ticketState, sweepCosts) {
     return { totalSweeps, totalBoxes, resetDone };
 }
 
-async function runSweepTask(client, configs, playerState, mode, ownedItems = null, selectedKeys = null) {
+async function runSweepTask(client, configs, playerState, mode, ownedItems = null, selectedKeys = null, options = {}) {
     const customSet = Object.create(null);
     if (Array.isArray(selectedKeys)) {
         for (const k of selectedKeys) {
@@ -608,6 +639,7 @@ async function runSweepTask(client, configs, playerState, mode, ownedItems = nul
     const wantThiLuyen = mode === "sweep_all" || mode === "sweep_thi_luyen" || (mode === "sweep_custom" && Boolean(customSet.thi_luyen));
     const wantViThu = mode === "sweep_all" || mode === "sweep_vi_thu" || (mode === "sweep_custom" && Boolean(customSet.vi_thu));
     const wantTranhBa = mode === "sweep_all" || mode === "sweep_tranh_ba" || (mode === "sweep_custom" && Boolean(customSet.tranh_ba));
+    const sweepOpts = { autoBuySpOneByOne: Boolean(options && options.autoBuySpOneByOne) };
 
     const sweepCosts = getSweepCosts(configs);
     const serverClock = await fetchServerClock(client);
@@ -616,14 +648,14 @@ async function runSweepTask(client, configs, playerState, mode, ownedItems = nul
     const starMap = needSpecial ? await initTownMapChapters(client) : Object.create(null);
 
     const { day, hour } = serverClock.getZoneDayAndHour();
-    console.log(`[SWEEP] Khởi chạy mode=${mode} | Giờ Server: Thứ ${day === 7 ? "CN" : (day + 1)} (${hour}h) | Thẻ Càn Quét (ID ${sweepCosts.specialItemId}): ${ticketState.get(sweepCosts.specialItemId)} | Workflow người thật + Không dùng KC.`);
+    console.log(`[SWEEP] Khởi chạy mode=${mode} | Giờ Server: Thứ ${day === 7 ? "CN" : (day + 1)} (${hour}h) | Thẻ Càn Quét (ID ${sweepCosts.specialItemId}): ${ticketState.get(sweepCosts.specialItemId)} | Mua SP 1-lần-1: ${sweepOpts.autoBuySpOneByOne ? "BẬT" : "TẮT"} | Không dùng KC mua thẻ.`);
 
     const tasks = [];
     if (wantSanBat) {
         tasks.push({
             name: "Rừng Săn Bắt",
             run: async () => {
-                const r = await sweepSanBat(client, configs, playerState, starMap, serverClock, ticketState, sweepCosts);
+                const r = await sweepSanBat(client, configs, playerState, starMap, serverClock, ticketState, sweepCosts, sweepOpts);
                 return `Rừng: ${r.totalSweeps}`;
             }
         });
@@ -632,7 +664,7 @@ async function runSweepTask(client, configs, playerState, mode, ownedItems = nul
         tasks.push({
             name: "Thí Luyện",
             run: async () => {
-                const r = await sweepThiLuyen(client, configs, playerState, starMap, serverClock, ticketState, sweepCosts);
+                const r = await sweepThiLuyen(client, configs, playerState, starMap, serverClock, ticketState, sweepCosts, sweepOpts);
                 return `Thí luyện: ${r.totalSweeps}`;
             }
         });
@@ -641,7 +673,7 @@ async function runSweepTask(client, configs, playerState, mode, ownedItems = nul
         tasks.push({
             name: "Vĩ Thú",
             run: async () => {
-                const r = await sweepViThu(client, configs, playerState, starMap, serverClock, ticketState, sweepCosts);
+                const r = await sweepViThu(client, configs, playerState, starMap, serverClock, ticketState, sweepCosts, sweepOpts);
                 return `Vĩ thú: ${r.totalSweeps}`;
             }
         });
@@ -684,6 +716,146 @@ async function runSweepTask(client, configs, playerState, mode, ownedItems = nul
         outOfTickets: ticketState.outOfTickets,
         remainingTickets: ticketState.get(sweepCosts.specialItemId),
         summary: `Càn quét (${parts.join(" | ")}${ticketSuffix})`
+    };
+}
+
+// 22:00 Chốt sổ Nhiệm Vụ Hàng Ngày: chỉ quét bù ải Thường (#3, diff=1), Tinh Anh (#4, diff=2), Anh Hùng (#5, diff=3) nếu còn thiếu
+// CHỈ chọn chương đã mở 3 sao có ID cao nhất (chương mở cuối cùng) -> tuyệt đối không đụng ải chưa mở!
+async function sweepStoryChaptersForDailyMissions(client, configs, playerState, ownedItems = null, options = {}) {
+    const TAG = "STORY-CATCHUP";
+    const autoBuySpOneByOne = Boolean(options && options.autoBuySpOneByOne);
+    const gv = (configs && configs.globalVarMap) || {};
+    const chapterMap = (configs && configs.chapterMap) || {};
+    const taskDefs = Array.isArray(configs && configs.dailyTaskList) ? configs.dailyTaskList : [];
+    const teamLv = Number(playerState && playerState.teamLv) || 0;
+
+    const getTaskTarget = (taskType, fallback) => {
+        const found = taskDefs.find((t) => t && Number(t.task_type) === taskType);
+        return (found && Number(found.amount) > 0) ? Number(found.amount) : fallback;
+    };
+
+    const specs = [
+        { taskType: 3, diffCode: 1, label: "Ải Thường", target: getTaskTarget(3, 7), minLv: 1 },
+        { taskType: 4, diffCode: 2, label: "Ải Tinh Anh", target: getTaskTarget(4, 3), minLv: Number(gv.DIFF_2_OPEN_LV) || 5 },
+        { taskType: 5, diffCode: 3, label: "Ải Anh Hùng", target: getTaskTarget(5, 1), minLv: Number(gv.DIFF_3_OPEN_LV) || 10 }
+    ];
+
+    const dRes = await client.postRpc("DailyInfo", []);
+    const dc = (dRes.ok && dRes.data && dRes.data.dailyCount) || {};
+
+    const missingSpecs = [];
+    for (const sp of specs) {
+        if (teamLv > 0 && teamLv < sp.minLv) continue;
+        const received = Number(dc[`PLAYER_COMPLETE_DAILT_TASK_${sp.taskType}`]) > 0;
+        const progress = Number(dc[`PLAYER_DIALY_TASK_${sp.taskType}`]) || 0;
+        if (!received && progress < sp.target) {
+            missingSpecs.push({ ...sp, progress, missing: sp.target - progress });
+        }
+    }
+
+    if (missingSpecs.length === 0) {
+        console.log(`[${TAG}] Tất cả nhiệm vụ Ải Thường (#3) / Tinh Anh (#4) / Anh Hùng (#5) đều đã đủ -> Bỏ qua.`);
+        return { totalSweeps: 0, details: [], playerState, outOfTickets: false, note: "" };
+    }
+
+    const cRes = await client.postRpc("ChapterInfo", []);
+    if (!cRes.ok || !cRes.data || !cRes.data.chapters) {
+        console.log(`[${TAG}] Lỗi ChapterInfo: ${cRes.error || "không có dữ liệu"}`);
+        return { totalSweeps: 0, details: [], playerState, outOfTickets: false, note: "" };
+    }
+
+    const ticketState = await createTicketTracker(client, ownedItems);
+    const ticketId = DEFAULT_SWEEP_TICKET_ID;
+    let totalSweeps = 0;
+    const details = [];
+
+    for (const sp of missingSpecs) {
+        if (ticketState.outOfTickets) break;
+        const rawList = cRes.data.chapters[String(sp.diffCode)];
+        const opened3Star = (Array.isArray(rawList) ? rawList : [])
+            .filter((row) => {
+                if (!row) return false;
+                const cid = Number(row.chapter_id) || 0;
+                const star = Number(row.star) || 0;
+                const cfg = chapterMap[cid];
+                return cid > 50001 && star >= 3 && Boolean(cfg);
+            })
+            .sort((a, b) => Number(b.chapter_id) - Number(a.chapter_id)); // Chương đã mở cuối cùng lên đầu!
+
+        if (opened3Star.length === 0) {
+            console.log(`[${TAG}] ${sp.label}: Chưa có ải 3★ đã mở để càn quét -> Bỏ qua.`);
+            continue;
+        }
+
+        let remaining = sp.missing;
+        let sweptForSpec = 0;
+        console.log(`[${TAG}] ${sp.label} đang thiếu ${remaining}/${sp.target} lượt -> Chọn từ chương 3★ mở cuối cùng (${opened3Star[0].chapter_id})...`);
+
+        for (const row of opened3Star) {
+            if (remaining <= 0 || ticketState.outOfTickets) break;
+            const stageId = Number(row.chapter_id);
+            const ch = chapterMap[stageId];
+            const spCost = Number(ch.cost_sp) || (sp.diffCode === 1 ? 6 : (sp.diffCode === 2 ? 10 : 14));
+
+            const fgRes = await openFightGoView(client, stageId, sp.diffCode);
+            if (!fgRes.ok) continue;
+
+            const basePerDay = Number(ch.per_day_count) || 50;
+            const maxTurns = basePerDay * fgRes.multiple;
+            const remainStageTurns = Math.max(0, maxTurns - fgRes.todayCount);
+            if (remainStageTurns <= 0) continue;
+
+            let stageLeft = Math.min(remaining, remainStageTurns);
+            while (stageLeft > 0) {
+                if (!ticketState.hasEnough(ticketId, 1)) {
+                    ticketState.markOutOfTickets(TAG, ticketId, 1);
+                    break;
+                }
+                if (spCost > 0 && playerState.sp < spCost) {
+                    if (autoBuySpOneByOne) {
+                        const boughtOk = await tryBuyOneSpIfNeeded(client, configs, playerState, spCost, `${TAG} ${sp.label}`);
+                        if (!boughtOk) break;
+                    } else {
+                        console.log(`[${TAG}] ${sp.label} (${stageId}): Thiếu SP (${playerState.sp}/${spCost}) -> Dừng.`);
+                        break;
+                    }
+                }
+
+                const affordableTickets = ticketState.get(ticketId);
+                const affordableSp = spCost > 0 ? Math.floor(playerState.sp / spCost) : stageLeft;
+                const batch = Math.min(stageLeft, affordableTickets, affordableSp);
+                if (batch <= 0) break;
+
+                const sRes = await client.postRpc("Sweep", [stageId, sp.diffCode, batch]);
+                if (!sRes.ok) {
+                    console.log(`[${TAG}] Lỗi Sweep([${stageId}, ${sp.diffCode}, ${batch}]): ${sRes.error || "lỗi"}`);
+                    break;
+                }
+
+                ticketState.consume(ticketId, batch);
+                await syncSpBarAfterMopup(client, playerState, batch * spCost);
+                remaining -= batch;
+                stageLeft -= batch;
+                sweptForSpec += batch;
+                totalSweeps += batch;
+
+                console.log(`[${TAG}] Càn quét bù ${sp.label} - ải ${stageId} (${ch.name}) ×${batch} | Còn thiếu: ${remaining} | SP: ${playerState.sp} | Thẻ: ${ticketState.get(ticketId)}`);
+                await sleep(SWEEP_ACTION_DELAY_MS);
+            }
+        }
+
+        if (sweptForSpec > 0) {
+            details.push(`${sp.label} +${sweptForSpec}`);
+        }
+    }
+
+    const freshPlayer = totalSweeps > 0 ? await client.fetchPlayerState() : playerState;
+    return {
+        totalSweeps,
+        details,
+        playerState: freshPlayer,
+        outOfTickets: ticketState.outOfTickets,
+        note: details.length > 0 ? `Quét bù ải (${details.join(", ")})` : ""
     };
 }
 
@@ -782,5 +954,6 @@ module.exports = {
     sweepViThu,
     sweepTranhBa,
     runSweepTask,
+    sweepStoryChaptersForDailyMissions,
     fetchDailyActivitiesStats
 };

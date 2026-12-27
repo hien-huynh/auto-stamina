@@ -174,8 +174,13 @@ async function runNinjaMissionTask(client, configs, playerState, heros = [], opt
             break;
         }
 
-        // 3. Kiểm tra Thể Lực trước khi vào trận
+        // 3. Kiểm tra Thể Lực trước khi vào trận (nếu bật autoBuySpOneByOne -> tự mua từng 1 lần SP khi < 8 SP)
         const spCost = Number(taskCfg && taskCfg.cost_sp) || 8;
+        if (playerState.sp < spCost && options.autoBuySpOneByOne) {
+            console.log(`[NHIEM-VU] Thiếu SP (${playerState.sp}/${spCost}) -> Mua thêm 1 lần Thể Lực để làm tiếp...`);
+            const buyRes = await client.buyStaminaTimes(1, configs.spBuyTiers, playerState);
+            if (buyRes && buyRes.playerState) playerState = buyRes.playerState;
+        }
         if (playerState.sp < spCost) {
             stopReason = `Hết thể lực (${playerState.sp}/${spCost} SP)`;
             console.log(`[NHIEM-VU] ${stopReason}`);

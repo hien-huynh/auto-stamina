@@ -142,6 +142,11 @@ async function loadGameConfigs() {
         .map((d) => ({ ...d, task_type: Number(d.task_type) }))
         .sort((a, b) => a.task_type - b.task_type);
 
+    const schoolMap = Object.create(null);
+    for (const sc of (raw.school || [])) {
+        if (sc && sc.id) schoolMap[Number(sc.id)] = sc;
+    }
+
     return {
         heroMap,
         heroQualityMap,
@@ -150,6 +155,7 @@ async function loadGameConfigs() {
         chapterMap,
         taskMap,
         dailyTaskList,
+        schoolMap,
         globalVarMap,
         levelMap,
         heroLevelMap,

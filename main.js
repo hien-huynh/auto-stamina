@@ -7,7 +7,9 @@ const { runPriorityUpgradeHeroQueue } = require("./tasks/upgradeHero");
 const { SECTION_DELAY_MS, runSweepTask, fetchDailyActivitiesStats } = require("./tasks/sweepDaily");
 const { parseMissionOptions, runNinjaMissionTask } = require("./tasks/ninjaMission");
 const { parseLuckyOptions, runLuckyWheelTask } = require("./tasks/luckyWheel");
+const { parseSchoolOptions, runNinjaSchoolTask } = require("./tasks/ninjaSchool");
 const { fetchDailyWelfare, claimDailyWelfare, claimDailyMissions, claimDailyFreeSp, tryAutoClaimDailyFreeSp } = require("./tasks/dailyWelfare");
+const { AFK_CONFIG_PREFIX, normalizeAfkConfig, parseAfkSlotFromInput, runAfkDailyForAccount } = require("./tasks/afkDaily");
 
 function formatArenaStatsNote(arenaStats, modes = ["normal", "limited", "kage"]) {
     if (!arenaStats || !Array.isArray(modes) || modes.length === 0) return "";
@@ -305,6 +307,46 @@ async function runAccountSession(account, configs, sbCatalogMap, runOpts = {}) {
             return;
         }
 
+        // Chế độ Tự động hoàn thành nhiệm vụ hàng ngày (AFK Full Daily — 10 ca theo giờ VN)
+        if (runMode === "afk_daily") {
+            const slotName = parseAfkSlotFromInput(runOpts.afkSlot, runOpts.sweepTasks);
+            const cfgMap = (runOpts.afkConfigMap && typeof runOpts.afkConfigMap === "object") ? runOpts.afkConfigMap : {};
+            const accAfkCfg = normalizeAfkConfig(account && account.id ? cfgMap[`${AFK_CONFIG_PREFIX}${account.id}`] : null);
+            const afkOut = await runAfkDailyForAccount({
+                client,
+                account,
+                configs,
+                playerState,
+                heros,
+                ownedItems,
+                afkConfig: accAfkCfg,
+                slot: slotName
+            });
+            playerState = afkOut.playerState || playerState;
+            spAfter = playerState.sp;
+            if (afkOut.luckySnapshot && account && account.id) {
+                await supabase.updateAccountSnapshot(account.id, {
+                    last_lucky_spin: afkOut.luckySnapshot
+                });
+            }
+            await refreshLatestHeros();
+            await syncAccountSnapshot(client, account, configs, playerState, null, true, afkOut.dailyWelfare || null, null, getHerosSnap(), heros, getBattleData());
+            await supabase.insertRunLog({
+                account_id: account.id || null,
+                account_label: label,
+                server_id: serverId || null,
+                started_at: startedAt,
+                finished_at: new Date().toISOString(),
+                sp_before: spBefore,
+                sp_after: spAfter,
+                collected: [],
+                status: "success",
+                summary: afkOut.summary
+            });
+            console.log(`\n=== HOÀN TẤT AFK DAILY (${afkOut.slot}) CỦA [${label}] ===`);
+            return;
+        }
+
         // Tự động nhận SP miễn phí (12h-14h / 18h-20h / 21h-24h) trước khi đi săn mảnh / càn quét / đấu trường
         let freeSpNote = "";
         let autoClaimedFreeSp = false;
@@ -426,6 +468,29 @@ async function runAccountSession(account, configs, sbCatalogMap, runOpts = {}) {
                 summary: lOut.summary + freeSpNote
             });
             console.log(`\n=== HOÀN TẤT VÒNG QUAY CỦA [${label}]: ${lOut.summary} ===`);
+            return;
+        }
+
+        // Chế độ Học Viện Bí Kíp Ninja (school1 — Giáo trình cơ bản 10.000 Vàng/lần, mặc định 50 lần)
+        if (runMode === "ninja_school") {
+            const sOpts = parseSchoolOptions(runOpts.sweepTasks);
+            const sOut = await runNinjaSchoolTask(client, configs, playerState, sOpts);
+            playerState = sOut.playerState || playerState;
+            spAfter = playerState.sp;
+            await syncAccountSnapshot(client, account, configs, playerState, null, true);
+            await supabase.insertRunLog({
+                account_id: account.id || null,
+                account_label: label,
+                server_id: serverId || null,
+                started_at: startedAt,
+                finished_at: new Date().toISOString(),
+                sp_before: spBefore,
+                sp_after: spAfter,
+                collected: [],
+                status: "success",
+                summary: sOut.summary + freeSpNote
+            });
+            console.log(`\n=== HOÀN TẤT HỌC VIỆN BÍ KÍP CỦA [${label}]: ${sOut.summary} ===`);
             return;
         }
 
@@ -630,8 +695,25 @@ async function main() {
         buySpCount: Math.max(0, Number(process.env.BUY_SP_COUNT) || 0),
         buyGoldCount: Math.max(0, Number(process.env.BUY_GOLD_COUNT) || 0),
         dailyEventIds: (process.env.DAILY_EVENT_IDS || "").trim(),
-        sweepTasks: (process.env.SWEEP_TASKS || "").trim().toLowerCase()
+        sweepTasks: (process.env.SWEEP_TASKS || "").trim().toLowerCase(),
+        afkSlot: (process.env.AFK_SLOT || "").trim().toLowerCase(),
+        afkConfigMap: Object.create(null)
     };
+
+    // Nếu chạy lịch AFK Full Daily mà không chỉ định đích danh tài khoản -> kiểm tra sớm app_settings để thoát nhanh khi chưa có acc nào bật
+    if (runOpts.mode === "afk_daily" && supabase.hasConfig()) {
+        runOpts.afkConfigMap = await supabase.getAppSettingsByPrefix(AFK_CONFIG_PREFIX);
+        if (!runOpts.targetAccountId) {
+            const enabledKeys = Object.keys(runOpts.afkConfigMap).filter((k) => {
+                const v = runOpts.afkConfigMap[k];
+                return Boolean(v && typeof v === "object" && v.enabled === true);
+            });
+            if (enabledKeys.length === 0) {
+                console.log("[AFK-DAILY] Không có tài khoản nào đang bật \"Tự động hoàn thành nhiệm vụ hàng ngày\" -> Thoát nhanh.");
+                return;
+            }
+        }
+    }
 
     console.log("0. Đang tải ConfigData.json...");
     const configs = await loadGameConfigs();
@@ -650,7 +732,18 @@ async function main() {
             return;
         }
 
-        const activeAccounts = await supabase.getActiveAccounts(runOpts.ownerId);
+        let activeAccounts = await supabase.getActiveAccounts(runOpts.ownerId);
+        if (runOpts.mode === "afk_daily") {
+            activeAccounts = activeAccounts.filter((acc) => {
+                const cfg = runOpts.afkConfigMap[`${AFK_CONFIG_PREFIX}${acc.id}`];
+                return Boolean(cfg && cfg.enabled === true);
+            });
+            if (activeAccounts.length === 0) {
+                console.log("[AFK-DAILY] Không có tài khoản hoạt động (is_active=true) nào đang bật AFK Full Daily -> Kết thúc.");
+                return;
+            }
+        }
+
         if (activeAccounts.length === 0) {
             console.log(`[SB] Không có tài khoản nào đang bật${runOpts.ownerId ? ` cho owner=${runOpts.ownerId}` : ""} (is_active = true). Kết thúc.`);
             return;

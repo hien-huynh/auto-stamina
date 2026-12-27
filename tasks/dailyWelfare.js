@@ -677,6 +677,48 @@ async function claimDailyMissions(client, configs, playerState, selectedTaskType
     };
 }
 
+// Nhận riêng các nhóm Phúc Lợi Ngày theo danh sách kind (VD: [1020] = Phúc Lợi Thể Lực để cộng SP ngay trước khi càn quét)
+async function claimDailyWelfareByKinds(client, configs, playerState, allowedKinds = []) {
+    const kindSet = new Set(
+        (Array.isArray(allowedKinds) ? allowedKinds : [])
+            .map((k) => Number(k))
+            .filter((k) => k > 0)
+    );
+    if (kindSet.size === 0) {
+        return { claimedCount: 0, claimedLabels: [], dailyWelfare: null, playerState, summary: "" };
+    }
+
+    const before = await fetchDailyWelfare(client, configs, playerState);
+    const eventIds = [];
+    for (const grp of (before.groups || [])) {
+        if (!kindSet.has(Number(grp.kind))) continue;
+        for (const it of (grp.items || [])) {
+            if (it && it.canClaim && Number(it.id) > 0) {
+                eventIds.push(Number(it.id));
+            }
+        }
+    }
+
+    if (eventIds.length === 0) {
+        console.log(`[DAILY-WELFARE] Không có mốc Phúc Lợi (kind=${Array.from(kindSet).join(",")}) nào đủ điều kiện nhận.`);
+        return { claimedCount: 0, claimedLabels: [], dailyWelfare: before, playerState, summary: "" };
+    }
+
+    const out = await claimDailyWelfare(client, configs, playerState, eventIds);
+    await client.postRpc("SpInfo", []);
+    const freshPlayer = await client.fetchPlayerState();
+    return {
+        ...out,
+        playerState: freshPlayer
+    };
+}
+
+// Nhận sớm Nhiệm Vụ Hàng Ngày miễn phí (VIP Thẻ Càn Quét #13 + các Thẻ Tháng/Tuần/Vĩnh Viễn đang hoạt động) trước khi đi càn quét
+const EARLY_FREE_DAILY_MISSION_IDS = [13, 0, 1, 19, 21, 23, 24, 25, 26, 27];
+async function claimEarlyFreeDailyMissions(client, configs, playerState) {
+    return claimDailyMissions(client, configs, playerState, EARLY_FREE_DAILY_MISSION_IDS);
+}
+
 module.exports = {
     getDailyWelfareKindSet,
     fetchDailyFreeSpStatus,
@@ -685,5 +727,7 @@ module.exports = {
     tryAutoClaimDailyFreeSp,
     fetchDailyWelfare,
     claimDailyWelfare,
-    claimDailyMissions
+    claimDailyWelfareByKinds,
+    claimDailyMissions,
+    claimEarlyFreeDailyMissions
 };
