@@ -51,6 +51,7 @@ async function huntTargetAcrossStages({
     targetItemId,
     needQty,
     minDrop = 1,
+    allowReset = true,
     playerState,
     lineupCsv,
     getLineupCsv,
@@ -62,7 +63,7 @@ async function huntTargetAcrossStages({
     onProgress
 }) {
     if (!stages.length) {
-        return { ok: false, reasonCode: "NO_STAGES", reason: "Không có ải gợi ý rơi đồ", gained: 0 };
+        return { ok: false, reasonCode: "NO_STAGES", reason: "Không có ải gợi ý rơi đồ", gained: 0, allLockedByLevel: true };
     }
 
     const { chapterMap, globalVarMap } = configs;
@@ -90,6 +91,7 @@ async function huntTargetAcrossStages({
             console.log(`[NEXT-STAGE] Ải ${stId} (${ch.name}) yêu cầu Team Lv.${reqLv} (hiện Lv.${playerState.teamLv}) -> Chưa đủ cấp, chuyển ải khác.`);
         }
     }
+    const allLockedByLevel = stages.every((stId) => Boolean(lockedByLevel[String(stId)]));
 
     async function tryResetExhaustedStage() {
         // Ưu tiên chọn ải Thường (diff === 1) trước vì có nhiều lượt đánh hơn, sau đó mới tới Tinh Anh (2), Anh Hùng (3)...
@@ -130,6 +132,17 @@ async function huntTargetAcrossStages({
         }
 
         if (!pickedStage) {
+            if (!allowReset) {
+                return {
+                    ok: false,
+                    reasonCode: "ALL_FREE_STAGES_EXHAUSTED",
+                    reason: allLockedByLevel
+                        ? "Tất cả ải gợi ý đều chưa đủ cấp"
+                        : "Đã quét hết lượt miễn phí ở các ải mở (chưa dùng Kim Cương làm mới)",
+                    gained,
+                    allLockedByLevel
+                };
+            }
             const resetId = await tryResetExhaustedStage();
             if (resetId) {
                 pickedStage = resetId;
@@ -140,7 +153,8 @@ async function huntTargetAcrossStages({
                     ok: false,
                     reasonCode: "ALL_STAGES_UNAVAILABLE",
                     reason: "Tất cả ải gợi ý đều đã hết lượt / không thể làm mới thêm hoặc chưa đủ cấp",
-                    gained
+                    gained,
+                    allLockedByLevel
                 };
             }
         }
@@ -168,7 +182,8 @@ async function huntTargetAcrossStages({
                     ok: false,
                     reasonCode: "NO_SP",
                     reason: `Hết thể lực (SP=${playerState.sp}/${spCost})`,
-                    gained
+                    gained,
+                    allLockedByLevel
                 };
             }
             continue;
@@ -211,7 +226,8 @@ async function huntTargetAcrossStages({
                 ok: false,
                 reasonCode: "AFTER_FIGHT_ERR",
                 reason: `AfterFight lỗi tại ải ${pickedStage}: ${aRes.error}`,
-                gained
+                gained,
+                allLockedByLevel
             };
         }
 
@@ -240,9 +256,9 @@ async function huntTargetAcrossStages({
     }
 
     if (gained >= needQty) {
-        return { ok: true, reasonCode: "DONE", reason: "Đủ số lượng", gained };
+        return { ok: true, reasonCode: "DONE", reason: "Đủ số lượng", gained, allLockedByLevel };
     }
-    return { ok: false, reasonCode: "MAX_PROBES", reason: `Đạt giới hạn ${maxProbes} lần dò`, gained };
+    return { ok: false, reasonCode: "MAX_PROBES", reason: `Đạt giới hạn ${maxProbes} lần dò`, gained, allLockedByLevel };
 }
 
 async function runHuntTargetsAndDefaults({
@@ -309,7 +325,9 @@ async function runHuntTargetsAndDefaults({
 
     computeActiveExpLineup("Bắt đầu săn mảnh");
 
-    // 1. Săn các mục tiêu chính từ Website (cập nhật mỗi 5 mảnh)
+    // 1. Săn các mục tiêu chính từ Website theo cơ chế 2 vòng thông minh:
+    //    - Vòng 1 (Miễn phí - 0 KC): đi hết tất cả các ải mở của TẤT CẢ mục tiêu trước.
+    //    - Vòng 2 (Làm mới KC): nếu vẫn còn SP và còn mục tiêu chưa đủ, quay lại từ mục tiêu đầu tiên để làm mới bằng Kim Cương.
     if (supabase.hasConfig() && account.id) {
         const targetList = await supabase.getHuntTargets(account.id);
         console.log(`[SB-TARGETS] Tài khoản [${label}] có ${targetList.length} mục tiêu trên Website.`);
@@ -326,128 +344,178 @@ async function runHuntTargetsAndDefaults({
         if (pendingTargets.length === 0) {
             console.log(`[SB-TARGETS] Tất cả mục tiêu tùy chỉnh đã hoàn thành (hoặc chưa đặt mục tiêu) -> Chuyển sang mảnh mặc định.`);
         } else {
-            for (const t of pendingTargets) {
-                if (stopAll) break;
-                const fragId = Number(t.fragment_id);
-                const goal = Number(t.target_qty);
-                const curOwned = ownedItems[fragId] || 0;
-                const missing = Math.max(0, goal - curOwned);
-                if (missing <= 0) continue;
+            const unresettableTargetIds = Object.create(null);
 
-                const frag = sbCatalogMap[fragId] || configs.itemMap[fragId] || { id: fragId, name: `Mảnh_${fragId}` };
-                const fragName = frag.name || `Mảnh_${fragId}`;
-                const stages = getStagesForCatalogFragment(frag, configs);
-                const minDrop = Math.max(1, Number(t.min_drop) || 1);
+            for (const allowReset of [false, true]) {
+                if (stopAll || playerState.sp < MIN_SP_TO_CONTINUE) break;
 
-                console.log(`\n[TARGET-HUNT] Mục tiêu [${fragName}] (ID=${fragId}): Hiện có ${curOwned}/${goal} (thiếu ${missing}, Min ${minDrop}/trận) | Số ải: ${stages.length}`);
-
-                let unsyncedGained = 0;
-                const hRes = await huntTargetAcrossStages({
-                    client,
-                    stages,
-                    targetItemId: fragId,
-                    needQty: missing,
-                    minDrop,
-                    playerState,
-                    lineupCsv: activeLineupCsv,
-                    getLineupCsv: () => activeLineupCsv,
-                    onRefreshExpTeam: () => refreshHerosAndExpLineup("Đổi tướng FULL EXP"),
-                    configs,
-                    ownedItems,
-                    ownedEquips,
-                    isEquipDirect: false,
-                    onProgress: async ({ matchedQty, totalOwned }) => {
-                        unsyncedGained += matchedQty;
-                        if (!collectedMap[fragId]) {
-                            collectedMap[fragId] = { fragment_id: fragId, name: fragName, gained: 0 };
-                        }
-                        collectedMap[fragId].gained += matchedQty;
-
-                        if (unsyncedGained >= SYNC_EVERY_FRAGMENTS) {
-                            await supabase.updateTargetQty(t.id, totalOwned);
-                            unsyncedGained = 0;
-                            console.log(`[SB-SYNC] Đã cập nhật tiến độ lên Website: [${fragName}] = ${totalOwned}/${goal}`);
-                        }
-                    }
+                const phaseTargets = pendingTargets.filter((t) => {
+                    const fragId = Number(t.fragment_id);
+                    if ((ownedItems[fragId] || 0) >= Number(t.target_qty)) return false;
+                    if (allowReset && unresettableTargetIds[fragId]) return false;
+                    return true;
                 });
 
-                const finalOwned = ownedItems[fragId] || 0;
-                if (unsyncedGained > 0 || finalOwned !== curOwned) {
-                    await supabase.updateTargetQty(t.id, finalOwned);
-                    console.log(`[SB-SYNC] Lưu tổng kết [${fragName}] = ${finalOwned}/${goal}`);
-                }
+                if (phaseTargets.length === 0) break;
 
-                if (!hRes.ok) {
-                    console.log(`[TARGET-STOP] Dừng mục tiêu [${fragName}]: ${hRes.reason}`);
-                }
+                const phaseTag = allowReset ? "TARGET-PHASE 2/2 - LÀM MỚI KC" : "TARGET-PHASE 1/2 - MIỄN PHÍ";
+                console.log(`\n[${phaseTag}] Bắt đầu quét ${phaseTargets.length} mục tiêu (SP=${playerState.sp}, ${allowReset ? "cho phép ResetChapter bằng KC" : "chỉ quét lượt miễn phí, 0 KC"})...`);
 
-                const check = await client.checkStaminaAndDecide(`Sau mục tiêu [${fragName}]`);
-                playerState = check.player;
-                spAfter = playerState.sp;
-                if (!check.shouldContinue) {
-                    stopAll = true;
-                    break;
+                for (const t of phaseTargets) {
+                    if (stopAll || playerState.sp < MIN_SP_TO_CONTINUE) break;
+                    const fragId = Number(t.fragment_id);
+                    const goal = Number(t.target_qty);
+                    const curOwned = ownedItems[fragId] || 0;
+                    const missing = Math.max(0, goal - curOwned);
+                    if (missing <= 0) continue;
+
+                    const frag = sbCatalogMap[fragId] || configs.itemMap[fragId] || { id: fragId, name: `Mảnh_${fragId}` };
+                    const fragName = frag.name || `Mảnh_${fragId}`;
+                    const stages = getStagesForCatalogFragment(frag, configs);
+                    const minDrop = Math.max(1, Number(t.min_drop) || 1);
+
+                    console.log(`\n[TARGET-HUNT] [${allowReset ? "Vòng 2 • Reset KC" : "Vòng 1 • Miễn phí"}] Mục tiêu [${fragName}] (ID=${fragId}): Hiện có ${curOwned}/${goal} (thiếu ${missing}, Min ${minDrop}/trận) | Số ải: ${stages.length}`);
+
+                    let unsyncedGained = 0;
+                    const hRes = await huntTargetAcrossStages({
+                        client,
+                        stages,
+                        targetItemId: fragId,
+                        needQty: missing,
+                        minDrop,
+                        allowReset,
+                        playerState,
+                        lineupCsv: activeLineupCsv,
+                        getLineupCsv: () => activeLineupCsv,
+                        onRefreshExpTeam: () => refreshHerosAndExpLineup("Đổi tướng FULL EXP"),
+                        configs,
+                        ownedItems,
+                        ownedEquips,
+                        isEquipDirect: false,
+                        onProgress: async ({ matchedQty, totalOwned }) => {
+                            unsyncedGained += matchedQty;
+                            if (!collectedMap[fragId]) {
+                                collectedMap[fragId] = { fragment_id: fragId, name: fragName, gained: 0 };
+                            }
+                            collectedMap[fragId].gained += matchedQty;
+
+                            if (unsyncedGained >= SYNC_EVERY_FRAGMENTS) {
+                                await supabase.updateTargetQty(t.id, totalOwned);
+                                unsyncedGained = 0;
+                                console.log(`[SB-SYNC] Đã cập nhật tiến độ lên Website: [${fragName}] = ${totalOwned}/${goal}`);
+                            }
+                        }
+                    });
+
+                    if (hRes.reasonCode === "NO_STAGES" || hRes.allLockedByLevel) {
+                        unresettableTargetIds[fragId] = true;
+                    }
+
+                    const finalOwned = ownedItems[fragId] || 0;
+                    if (unsyncedGained > 0 || finalOwned !== curOwned) {
+                        await supabase.updateTargetQty(t.id, finalOwned);
+                        console.log(`[SB-SYNC] Lưu tổng kết [${fragName}] = ${finalOwned}/${goal}`);
+                    }
+
+                    if (!hRes.ok) {
+                        console.log(`[TARGET-STOP] Dừng mục tiêu [${fragName}] (${allowReset ? "Vòng 2" : "Vòng 1"}): ${hRes.reason}`);
+                    }
+
+                    const check = await client.checkStaminaAndDecide(`Sau mục tiêu [${fragName}]`);
+                    playerState = check.player;
+                    spAfter = playerState.sp;
+                    if (!check.shouldContinue) {
+                        stopAll = true;
+                        break;
+                    }
+                    if (hRes.gained > 0) {
+                        await refreshHerosAndExpLineup(`Sau mục tiêu [${fragName}]`);
+                    }
                 }
-                await refreshHerosAndExpLineup(`Sau mục tiêu [${fragName}]`);
             }
         }
     }
 
-    // 2. Nếu còn SP -> săn danh sách Mảnh mặc định từ trên xuống dưới
+    // 2. Nếu còn SP -> săn danh sách Mảnh mặc định theo cơ chế 2 vòng thông minh:
+    //    - Vòng 1 (Miễn phí - 0 KC): đi hết tất cả các ải mở của TẤT CẢ mảnh mặc định trước.
+    //    - Vòng 2 (Làm mới KC): nếu vẫn còn SP, quay lại từ mảnh mặc định đầu tiên để làm mới bằng Kim Cương.
     if (!stopAll && playerState.sp >= MIN_SP_TO_CONTINUE && supabase.hasConfig() && account.id) {
         const defaultList = await supabase.getDefaultFragments(account.id);
         if (defaultList.length === 0) {
             console.log(`[DEFAULT-FRAG] Tài khoản [${label}] chưa cấu hình Mảnh mặc định -> Kết thúc phiên.`);
         } else {
-            console.log(`[DEFAULT-FRAG] Còn ${playerState.sp} SP -> Chuyển sang quét ${defaultList.length} mảnh mặc định từ trên xuống dưới...`);
+            console.log(`[DEFAULT-FRAG] Còn ${playerState.sp} SP -> Chuyển sang quét ${defaultList.length} mảnh mặc định (2 vòng: miễn phí trước -> làm mới KC sau)...`);
+            const unresettableDefaultIds = Object.create(null);
 
-            for (let idx = 0; idx < defaultList.length; idx++) {
+            for (const allowReset of [false, true]) {
                 if (stopAll || playerState.sp < MIN_SP_TO_CONTINUE) break;
 
-                const def = defaultList[idx];
-                const fragId = Number(def.fragment_id);
-                const frag = sbCatalogMap[fragId] || configs.itemMap[fragId] || { id: fragId, name: `Mảnh_${fragId}` };
-                const fragName = frag.name || `Mảnh_${fragId}`;
-                const stages = getStagesForCatalogFragment(frag, configs);
-                const beforeOwned = ownedItems[fragId] || 0;
-                const minDrop = Math.max(1, Number(def.min_drop) || 1);
-
-                console.log(`\n[DEFAULT-HUNT] (#${idx + 1}/${defaultList.length}) Mảnh mặc định [${fragName}] (ID=${fragId}) | Hiện có: ${beforeOwned} | Min ${minDrop}/trận | Số ải: ${stages.length}`);
-
-                const hRes = await huntTargetAcrossStages({
-                    client,
-                    stages,
-                    targetItemId: fragId,
-                    needQty: 9999,
-                    minDrop,
-                    playerState,
-                    lineupCsv: activeLineupCsv,
-                    getLineupCsv: () => activeLineupCsv,
-                    onRefreshExpTeam: () => refreshHerosAndExpLineup("Đổi tướng FULL EXP"),
-                    configs,
-                    ownedItems,
-                    ownedEquips,
-                    isEquipDirect: false,
-                    onProgress: async ({ matchedQty }) => {
-                        if (!collectedMap[fragId]) {
-                            collectedMap[fragId] = { fragment_id: fragId, name: fragName, gained: 0 };
-                        }
-                        collectedMap[fragId].gained += matchedQty;
-                    }
+                const phaseDefaults = defaultList.filter((def) => {
+                    const fragId = Number(def.fragment_id);
+                    if (allowReset && unresettableDefaultIds[fragId]) return false;
+                    return true;
                 });
 
-                if (!hRes.ok) {
-                    console.log(`[DEFAULT-STOP] Dừng mảnh mặc định [${fragName}]: ${hRes.reason}`);
-                }
+                if (phaseDefaults.length === 0) break;
 
-                const check = await client.checkStaminaAndDecide(`Sau mảnh mặc định [${fragName}]`);
-                playerState = check.player;
-                spAfter = playerState.sp;
-                if (!check.shouldContinue) {
-                    stopAll = true;
-                    break;
+                const phaseTag = allowReset ? "DEFAULT-PHASE 2/2 - LÀM MỚI KC" : "DEFAULT-PHASE 1/2 - MIỄN PHÍ";
+                console.log(`\n[${phaseTag}] Bắt đầu quét ${phaseDefaults.length} mảnh mặc định (SP=${playerState.sp}, ${allowReset ? "cho phép ResetChapter bằng KC" : "chỉ quét lượt miễn phí, 0 KC"})...`);
+
+                for (let idx = 0; idx < phaseDefaults.length; idx++) {
+                    if (stopAll || playerState.sp < MIN_SP_TO_CONTINUE) break;
+
+                    const def = phaseDefaults[idx];
+                    const fragId = Number(def.fragment_id);
+                    const frag = sbCatalogMap[fragId] || configs.itemMap[fragId] || { id: fragId, name: `Mảnh_${fragId}` };
+                    const fragName = frag.name || `Mảnh_${fragId}`;
+                    const stages = getStagesForCatalogFragment(frag, configs);
+                    const beforeOwned = ownedItems[fragId] || 0;
+                    const minDrop = Math.max(1, Number(def.min_drop) || 1);
+
+                    console.log(`\n[DEFAULT-HUNT] [${allowReset ? "Vòng 2 • Reset KC" : "Vòng 1 • Miễn phí"}] (#${idx + 1}/${phaseDefaults.length}) Mảnh mặc định [${fragName}] (ID=${fragId}) | Hiện có: ${beforeOwned} | Min ${minDrop}/trận | Số ải: ${stages.length}`);
+
+                    const hRes = await huntTargetAcrossStages({
+                        client,
+                        stages,
+                        targetItemId: fragId,
+                        needQty: 9999,
+                        minDrop,
+                        allowReset,
+                        playerState,
+                        lineupCsv: activeLineupCsv,
+                        getLineupCsv: () => activeLineupCsv,
+                        onRefreshExpTeam: () => refreshHerosAndExpLineup("Đổi tướng FULL EXP"),
+                        configs,
+                        ownedItems,
+                        ownedEquips,
+                        isEquipDirect: false,
+                        onProgress: async ({ matchedQty }) => {
+                            if (!collectedMap[fragId]) {
+                                collectedMap[fragId] = { fragment_id: fragId, name: fragName, gained: 0 };
+                            }
+                            collectedMap[fragId].gained += matchedQty;
+                        }
+                    });
+
+                    if (hRes.reasonCode === "NO_STAGES" || hRes.allLockedByLevel) {
+                        unresettableDefaultIds[fragId] = true;
+                    }
+
+                    if (!hRes.ok) {
+                        console.log(`[DEFAULT-STOP] Dừng mảnh mặc định [${fragName}] (${allowReset ? "Vòng 2" : "Vòng 1"}): ${hRes.reason}`);
+                    }
+
+                    const check = await client.checkStaminaAndDecide(`Sau mảnh mặc định [${fragName}]`);
+                    playerState = check.player;
+                    spAfter = playerState.sp;
+                    if (!check.shouldContinue) {
+                        stopAll = true;
+                        break;
+                    }
+                    if (hRes.gained > 0) {
+                        await refreshHerosAndExpLineup(`Sau mảnh mặc định [${fragName}]`);
+                    }
                 }
-                await refreshHerosAndExpLineup(`Sau mảnh mặc định [${fragName}]`);
             }
         }
     }
