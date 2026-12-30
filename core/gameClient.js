@@ -387,7 +387,21 @@ function createGameClient({ username, password, serverId = 0, nrb = DEFAULT_CLIE
         console.log(`   -> Thành công! UserID: ${userId}`);
 
         console.log("2. Đang đăng nhập vào Server (Login)...");
-        const loginRes = await postRpc("Login", [userId, sessionKey, 0]);
+        let loginRes = await postRpc("Login", [userId, sessionKey, 0]);
+        if (loginRes.ok && !currentToken && loginRes.data && Array.isArray(loginRes.data.roles) && loginRes.data.roles.length > 0) {
+            const roles = loginRes.data.roles;
+            // Server gộp: ưu tiên nhân vật có nr_origin khớp serverId; nếu nhiều hơn 1 hoặc không khớp thì lấy nhân vật cấp cao nhất
+            const matchedOrigin = sid > 0
+                ? roles.filter((r) => Number(r && r.nr_origin) === sid)
+                : [];
+            const pool = matchedOrigin.length > 0 ? matchedOrigin : roles;
+            const picked = [...pool].sort((a, b) => (Number(b && b.team_lv) || 0) - (Number(a && a.team_lv) || 0))[0];
+            const pickedPlayerId = Number(picked && picked.player_id) || 0;
+            if (pickedPlayerId > 0) {
+                console.log(`   -> Server gộp có ${roles.length} nhân vật -> Tự chọn [${picked.team_name || "NoName"}] (Lv.${picked.team_lv || 0}, S${picked.nr_origin || sid}, player_id=${pickedPlayerId})...`);
+                loginRes = await postRpc("Login", [userId, sessionKey, pickedPlayerId]);
+            }
+        }
         if (!loginRes.ok || !currentToken) {
             throw new Error(`Đăng nhập Server thất bại: ${loginRes.error || "không có token"}`);
         }

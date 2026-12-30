@@ -64,10 +64,43 @@ on:
         default: ''
 
 jobs:
-  check:
+  prepare:
+    name: Chuẩn bị danh sách tài khoản
     runs-on: ubuntu-latest
+    outputs:
+      has_accounts: ${{ steps.list.outputs.has_accounts }}
+      accounts: ${{ steps.list.outputs.accounts }}
+    steps:
+      - name: Tải code từ repo
+        uses: actions/checkout@v4
+
+      - name: Cài đặt Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Lấy danh sách tài khoản chạy song song
+        id: list
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          GAME_USER: ${{ secrets.GAME_USER }}
+          RUN_MODE: ${{ inputs.mode || 'normal' }}
+          OWNER_ID: '7085e869-b076-4b8c-8207-56099b62d5d4'
+          TARGET_ACCOUNT_ID: ${{ inputs.target_account_id || '' }}
+        run: node core/prepareMatrix.js
+
+  check:
+    name: Auto (${{ matrix.account.label }})
+    needs: prepare
+    if: needs.prepare.outputs.has_accounts == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        account: ${{ fromJson(needs.prepare.outputs.accounts) }}
     concurrency:
-      group: acc-${{ inputs.target_account_id || 'cron-owner1' }}
+      group: acc-${{ matrix.account.id }}
       cancel-in-progress: false
     steps:
       - name: Tải code từ repo
@@ -87,7 +120,7 @@ jobs:
           GAME_PASS: ${{ secrets.GAME_PASS }}
           RUN_MODE: ${{ inputs.mode || 'normal' }}
           OWNER_ID: '7085e869-b076-4b8c-8207-56099b62d5d4'
-          TARGET_ACCOUNT_ID: ${{ inputs.target_account_id || '' }}
+          TARGET_ACCOUNT_ID: ${{ matrix.account.target_id }}
           BUY_SP_COUNT: ${{ inputs.buy_sp_count || '0' }}
           BUY_GOLD_COUNT: ${{ inputs.buy_gold_count || '0' }}
           DAILY_EVENT_IDS: ${{ inputs.daily_event_ids || '' }}

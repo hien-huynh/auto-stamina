@@ -31,11 +31,42 @@ on:
         default: ''
 
 jobs:
+  prepare:
+    name: Chuẩn bị danh sách AFK Daily
+    runs-on: ubuntu-latest
+    outputs:
+      has_accounts: ${{ steps.list.outputs.has_accounts }}
+      accounts: ${{ steps.list.outputs.accounts }}
+    steps:
+      - name: Tải code từ repo
+        uses: actions/checkout@v4
+
+      - name: Cài đặt Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Lấy danh sách tài khoản bật AFK Daily
+        id: list
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          RUN_MODE: afk_daily
+          TARGET_ACCOUNT_ID: ${{ inputs.target_account_id || '' }}
+        run: node core/prepareMatrix.js
+
   afk_daily:
+    name: AFK Daily (${{ matrix.account.label }})
+    needs: prepare
+    if: needs.prepare.outputs.has_accounts == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        account: ${{ fromJson(needs.prepare.outputs.accounts) }}
     concurrency:
-      group: afk-daily-${{ inputs.target_account_id || 'all' }}
+      group: acc-${{ matrix.account.id }}
       cancel-in-progress: false
     steps:
       - name: Tải code từ repo
@@ -53,5 +84,5 @@ jobs:
           GAME_SERVER_URL: ${{ secrets.GAME_SERVER_URL }}
           RUN_MODE: afk_daily
           AFK_SLOT: ${{ inputs.afk_slot || 'auto' }}
-          TARGET_ACCOUNT_ID: ${{ inputs.target_account_id || '' }}
+          TARGET_ACCOUNT_ID: ${{ matrix.account.target_id }}
         run: node main.js
