@@ -140,6 +140,7 @@ async function huntTargetAcrossStages({
                         ? "Tất cả ải gợi ý đều chưa đủ cấp"
                         : "Đã quét hết lượt miễn phí ở các ải mở (chưa dùng Kim Cương làm mới)",
                     gained,
+                    refreshCount,
                     allLockedByLevel
                 };
             }
@@ -154,6 +155,7 @@ async function huntTargetAcrossStages({
                     reasonCode: "ALL_STAGES_UNAVAILABLE",
                     reason: "Tất cả ải gợi ý đều đã hết lượt / không thể làm mới thêm hoặc chưa đủ cấp",
                     gained,
+                    refreshCount,
                     allLockedByLevel
                 };
             }
@@ -183,6 +185,7 @@ async function huntTargetAcrossStages({
                     reasonCode: "NO_SP",
                     reason: `Hết thể lực (SP=${playerState.sp}/${spCost})`,
                     gained,
+                    refreshCount,
                     allLockedByLevel
                 };
             }
@@ -227,6 +230,7 @@ async function huntTargetAcrossStages({
                 reasonCode: "AFTER_FIGHT_ERR",
                 reason: `AfterFight lỗi tại ải ${pickedStage}: ${aRes.error}`,
                 gained,
+                refreshCount,
                 allLockedByLevel
             };
         }
@@ -256,9 +260,50 @@ async function huntTargetAcrossStages({
     }
 
     if (gained >= needQty) {
-        return { ok: true, reasonCode: "DONE", reason: "Đủ số lượng", gained, allLockedByLevel };
+        return { ok: true, reasonCode: "DONE", reason: "Đủ số lượng", gained, refreshCount, allLockedByLevel };
     }
-    return { ok: false, reasonCode: "MAX_PROBES", reason: `Đạt giới hạn ${maxProbes} lần dò`, gained, allLockedByLevel };
+    return { ok: false, reasonCode: "MAX_PROBES", reason: `Đạt giới hạn ${maxProbes} lần dò`, gained, refreshCount, allLockedByLevel };
+}
+
+async function syncAccountResourcesSnapshot({ client, account, configs, supabase, playerState, freshPlayer = null }) {
+    if (!supabase || !supabase.hasConfig() || !account || !account.id) return playerState;
+    try {
+        let live = freshPlayer;
+        if (!live && client && typeof client.fetchPlayerState === "function") {
+            live = await client.fetchPlayerState();
+        }
+        if (live && playerState) {
+            playerState.sp = live.sp;
+            playerState.gold = live.gold;
+            playerState.stone = live.stone;
+            playerState.teamLv = live.teamLv;
+            playerState.teamExp = live.teamExp;
+            playerState.vipLv = live.vipLv;
+            if (live.rawAttr) playerState.rawAttr = live.rawAttr;
+        }
+        const cur = live || playerState;
+        if (!cur) return playerState;
+        const lvCfg = (configs && configs.levelMap && configs.levelMap[cur.teamLv]) || null;
+        const payload = {
+            last_sp: Number(cur.sp) || 0,
+            last_team_lv: Number(cur.teamLv) || 0,
+            last_team_exp: Number(cur.teamExp) || 0,
+            last_stone: Number(cur.stone) || 0,
+            last_gold: Number(cur.gold) || 0,
+            last_vip_lv: Number(cur.vipLv) || 0
+        };
+        if (lvCfg) {
+            payload.last_sp_max = lvCfg.initSp;
+            payload.last_team_max_exp = lvCfg.upgExp;
+        }
+        if (typeof supabase.updateAccountSnapshot === "function") {
+            await supabase.updateAccountSnapshot(account.id, payload);
+            console.log(`[SB-SYNC] Cập nhật tài nguyên lên Website: SP=${payload.last_sp} | Vàng=${payload.last_gold.toLocaleString("vi-VN")} | KC=${payload.last_stone}`);
+        }
+    } catch (err) {
+        console.log(`[SB-WARN] Không thể đồng bộ SP/Vàng/KC giữa phiên săn: ${err.message}`);
+    }
+    return playerState;
 }
 
 async function runHuntTargetsAndDefaults({
@@ -403,6 +448,7 @@ async function runHuntTargetsAndDefaults({
                                 await supabase.updateTargetQty(t.id, totalOwned);
                                 unsyncedGained = 0;
                                 console.log(`[SB-SYNC] Đã cập nhật tiến độ lên Website: [${fragName}] = ${totalOwned}/${goal}`);
+                                await syncAccountResourcesSnapshot({ client, account, configs, supabase, playerState });
                             }
                         }
                     });
@@ -412,7 +458,8 @@ async function runHuntTargetsAndDefaults({
                     }
 
                     const finalOwned = ownedItems[fragId] || 0;
-                    if (unsyncedGained > 0 || finalOwned !== curOwned) {
+                    const targetChanged = unsyncedGained > 0 || finalOwned !== curOwned;
+                    if (targetChanged) {
                         await supabase.updateTargetQty(t.id, finalOwned);
                         console.log(`[SB-SYNC] Lưu tổng kết [${fragName}] = ${finalOwned}/${goal}`);
                     }
@@ -424,6 +471,9 @@ async function runHuntTargetsAndDefaults({
                     const check = await client.checkStaminaAndDecide(`Sau mục tiêu [${fragName}]`);
                     playerState = check.player;
                     spAfter = playerState.sp;
+                    if (targetChanged || hRes.gained > 0 || hRes.refreshCount > 0) {
+                        await syncAccountResourcesSnapshot({ client, account, configs, supabase, playerState, freshPlayer: check.player });
+                    }
                     if (!check.shouldContinue) {
                         stopAll = true;
                         break;
@@ -474,6 +524,7 @@ async function runHuntTargetsAndDefaults({
 
                     console.log(`\n[DEFAULT-HUNT] [${allowReset ? "Vòng 2 • Reset KC" : "Vòng 1 • Miễn phí"}] (#${idx + 1}/${phaseDefaults.length}) Mảnh mặc định [${fragName}] (ID=${fragId}) | Hiện có: ${beforeOwned} | Min ${minDrop}/trận | Số ải: ${stages.length}`);
 
+                    let unsyncedDefaultGained = 0;
                     const hRes = await huntTargetAcrossStages({
                         client,
                         stages,
@@ -490,10 +541,16 @@ async function runHuntTargetsAndDefaults({
                         ownedEquips,
                         isEquipDirect: false,
                         onProgress: async ({ matchedQty }) => {
+                            unsyncedDefaultGained += matchedQty;
                             if (!collectedMap[fragId]) {
                                 collectedMap[fragId] = { fragment_id: fragId, name: fragName, gained: 0 };
                             }
                             collectedMap[fragId].gained += matchedQty;
+
+                            if (unsyncedDefaultGained >= SYNC_EVERY_FRAGMENTS) {
+                                unsyncedDefaultGained = 0;
+                                await syncAccountResourcesSnapshot({ client, account, configs, supabase, playerState });
+                            }
                         }
                     });
 
@@ -508,6 +565,9 @@ async function runHuntTargetsAndDefaults({
                     const check = await client.checkStaminaAndDecide(`Sau mảnh mặc định [${fragName}]`);
                     playerState = check.player;
                     spAfter = playerState.sp;
+                    if (unsyncedDefaultGained > 0 || hRes.gained > 0 || hRes.refreshCount > 0) {
+                        await syncAccountResourcesSnapshot({ client, account, configs, supabase, playerState, freshPlayer: check.player });
+                    }
                     if (!check.shouldContinue) {
                         stopAll = true;
                         break;
@@ -524,6 +584,8 @@ async function runHuntTargetsAndDefaults({
 }
 
 module.exports = {
+    SYNC_EVERY_FRAGMENTS,
     huntTargetAcrossStages,
+    syncAccountResourcesSnapshot,
     runHuntTargetsAndDefaults
 };

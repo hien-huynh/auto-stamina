@@ -1,5 +1,5 @@
 const { MIN_SP_TO_CONTINUE, sleep, buildSmartExpLineup } = require("../core/gameClient");
-const { huntTargetAcrossStages } = require("./huntFragments");
+const { SYNC_EVERY_FRAGMENTS, huntTargetAcrossStages, syncAccountResourcesSnapshot } = require("./huntFragments");
 
 function getSuggestedStagesForEquip(equipId, forgeId, configs) {
     const { itemMap, equipMap, chapterMap } = configs;
@@ -228,6 +228,7 @@ async function runPriorityUpgradeHeroQueue({
                         if (missingFrag > 0) {
                             const stages = getSuggestedStagesForEquip(eqId, forgeId, configs);
                             console.log(`[TANG-BAC] [HUNT-FRAG] [${heroName}] thiếu [${eqName}] (cần ${missingFrag} mảnh ID=${forgeId}) | Ải gợi ý: ${stages.length}`);
+                            let unsyncedUpgGained = 0;
                             const hRes = await huntTargetAcrossStages({
                                 client,
                                 stages,
@@ -243,13 +244,22 @@ async function runPriorityUpgradeHeroQueue({
                                 ownedEquips,
                                 isEquipDirect: false,
                                 onProgress: async ({ matchedQty }) => {
+                                    unsyncedUpgGained += matchedQty;
                                     const fragName = (configs.itemMap[forgeId] && configs.itemMap[forgeId].name) || eqName;
                                     if (!collectedMap[forgeId]) {
                                         collectedMap[forgeId] = { fragment_id: forgeId, name: fragName, gained: 0 };
                                     }
                                     collectedMap[forgeId].gained += matchedQty;
+
+                                    if (unsyncedUpgGained >= SYNC_EVERY_FRAGMENTS) {
+                                        unsyncedUpgGained = 0;
+                                        await syncAccountResourcesSnapshot({ client, account, configs, supabase, playerState });
+                                    }
                                 }
                             });
+                            if (unsyncedUpgGained > 0 || hRes.refreshCount > 0) {
+                                await syncAccountResourcesSnapshot({ client, account, configs, supabase, playerState });
+                            }
                             if (!hRes.ok) {
                                 console.log(`[TANG-BAC] [STOP-HUNT] Không săn đủ mảnh [${eqName}]: ${hRes.reason}`);
                                 if (hRes.reasonCode === "NO_SP") stopByNoSp = true;
@@ -294,6 +304,9 @@ async function runPriorityUpgradeHeroQueue({
                                 collectedMap[eqId].gained += matchedQty;
                             }
                         });
+                        if (hRes.gained > 0 || hRes.refreshCount > 0) {
+                            await syncAccountResourcesSnapshot({ client, account, configs, supabase, playerState });
+                        }
                         if (!hRes.ok) {
                             console.log(`[TANG-BAC] [STOP-HUNT] Không săn được [${eqName}]: ${hRes.reason}`);
                             if (hRes.reasonCode === "NO_SP") stopByNoSp = true;
