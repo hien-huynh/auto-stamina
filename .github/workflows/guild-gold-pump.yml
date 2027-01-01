@@ -1,0 +1,104 @@
+name: Guild Gold Pump
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_account_id:
+        description: 'ID tài khoản clone cần chạy tay ngay (bỏ qua lọc khung giờ)'
+        required: false
+        type: string
+        default: ''
+      force_all_hours:
+        description: 'Bỏ qua lọc khung giờ cho tất cả clone đang bật'
+        required: false
+        type: boolean
+        default: false
+
+jobs:
+  prepare:
+    name: Lọc lịch Bơm Vàng Guild (Giờ VN)
+    runs-on: ubuntu-latest
+    outputs:
+      has_clones: ${{ steps.list.outputs.has_clones }}
+      clones: ${{ steps.list.outputs.clones }}
+      has_owners: ${{ steps.list.outputs.has_owners }}
+      owners: ${{ steps.list.outputs.owners }}
+    steps:
+      - name: Tải code từ repo
+        uses: actions/checkout@v4
+
+      - name: Cài đặt Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Xác định danh sách Clone & Chủ lính hợp lệ
+        id: list
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          TARGET_ACCOUNT_ID: ${{ inputs.target_account_id || '' }}
+          FORCE_ALL_HOURS: ${{ inputs.force_all_hours && '1' || '0' }}
+        run: node core/prepareGoldPumpMatrix.js
+
+  pump_clone:
+    name: Bơm Vàng (${{ matrix.item.label }})
+    needs: prepare
+    if: needs.prepare.outputs.has_clones == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        item: ${{ fromJson(needs.prepare.outputs.clones) }}
+    concurrency:
+      group: acc-${{ matrix.item.id }}
+      cancel-in-progress: false
+    steps:
+      - name: Tải code từ repo
+        uses: actions/checkout@v4
+
+      - name: Cài đặt Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Chạy Clone bơm Vàng (BeforeFight 0 SP)
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          GAME_SERVER_URL: ${{ secrets.GAME_SERVER_URL }}
+          RUN_MODE: guild_pump_clone
+          TARGET_ACCOUNT_ID: ${{ matrix.item.target_id }}
+        run: node main.js
+
+  collect_owner:
+    name: Thu Vàng & Đặt lại lính (${{ matrix.item.label }})
+    needs: [prepare, pump_clone]
+    if: always() && needs.prepare.result == 'success' && needs.prepare.outputs.has_owners == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        item: ${{ fromJson(needs.prepare.outputs.owners) }}
+    concurrency:
+      group: acc-${{ matrix.item.id }}
+      cancel-in-progress: false
+    steps:
+      - name: Tải code từ repo
+        uses: actions/checkout@v4
+
+      - name: Cài đặt Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Chạy Chủ acc thu Vàng & đặt lại lính (Pending Login + Smart Wait)
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          GAME_SERVER_URL: ${{ secrets.GAME_SERVER_URL }}
+          RUN_MODE: guild_collect_owner
+          TARGET_ACCOUNT_ID: ${{ matrix.item.target_id }}
+        run: node main.js

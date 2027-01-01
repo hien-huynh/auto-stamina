@@ -11,6 +11,7 @@ const { parseSchoolOptions, runNinjaSchoolTask } = require("./tasks/ninjaSchool"
 const { fetchDailyWelfare, claimDailyWelfare, claimDailyMissions, claimDailyFreeSp, tryAutoClaimDailyFreeSp } = require("./tasks/dailyWelfare");
 const { AFK_CONFIG_PREFIX, normalizeAfkConfig, parseAfkSlotFromInput, runAfkDailyForAccount } = require("./tasks/afkDaily");
 const { NOEL_STATUS_PREFIX, parseNoelOptions, runNoelEventTask } = require("./tasks/noelEvent");
+const { runClonePumpBeforeFight, runOwnerCollectAndRehire } = require("./tasks/guildHire");
 
 function formatArenaStatsNote(arenaStats, modes = ["normal", "limited", "kage"]) {
     if (!arenaStats || !Array.isArray(modes) || modes.length === 0) return "";
@@ -384,6 +385,61 @@ async function runAccountSession(account, configs, sbCatalogMap, runOpts = {}) {
             return;
         }
 
+        // Chế độ Bơm Vàng lính thuê Guild (Acc Clone: gọi BeforeFight 0 SP)
+        if (runMode === "guild_pump_clone") {
+            const pumpOut = await runClonePumpBeforeFight({
+                client,
+                account,
+                configs,
+                supabase,
+                playerState,
+                lineupCsv
+            });
+            playerState = pumpOut.playerState || playerState;
+            spAfter = playerState.sp;
+            await syncAccountSnapshot(client, account, configs, playerState, null, false, null, null, null, heros, null);
+            await supabase.insertRunLog({
+                account_id: account.id || null,
+                account_label: label,
+                server_id: serverId || null,
+                started_at: startedAt,
+                finished_at: new Date().toISOString(),
+                sp_before: spBefore,
+                sp_after: spAfter,
+                collected: [],
+                status: "success",
+                summary: pumpOut.summary
+            });
+            console.log(`\n=== HOÀN TẤT BƠM VÀNG GUILD CỦA [${label}]: ${pumpOut.summary} ===`);
+            return;
+        }
+
+        // Chế độ Thu Vàng & đặt lại lính Guild (Acc Chủ: hỗ trợ Smart Wait <= 4 phút nếu sắp đủ 30p)
+        if (runMode === "guild_collect_owner") {
+            const collectOut = await runOwnerCollectAndRehire({
+                client,
+                configs,
+                playerState
+            });
+            playerState = collectOut.playerState || playerState;
+            spAfter = playerState.sp;
+            await syncAccountSnapshot(client, account, configs, playerState, null, false, null, null, null, heros, null);
+            await supabase.insertRunLog({
+                account_id: account.id || null,
+                account_label: label,
+                server_id: serverId || null,
+                started_at: startedAt,
+                finished_at: new Date().toISOString(),
+                sp_before: spBefore,
+                sp_after: spAfter,
+                collected: [],
+                status: "success",
+                summary: collectOut.summary
+            });
+            console.log(`\n=== HOÀN TẤT THU VÀNG LÍNH GUILD CỦA [${label}]: ${collectOut.summary} ===`);
+            return;
+        }
+
         // Tự động nhận SP miễn phí (12h-14h / 18h-20h / 21h-24h) trước khi đi săn mảnh / càn quét / đấu trường
         let freeSpNote = "";
         let autoClaimedFreeSp = false;
@@ -670,7 +726,6 @@ async function runAccountSession(account, configs, sbCatalogMap, runOpts = {}) {
             await refreshLatestHeros();
         }
 
-        let hireNote = "";
         if (playerState.sp >= MIN_SP_TO_CONTINUE) {
             const huntOut = await runHuntTargetsAndDefaults({
                 client,
@@ -687,7 +742,6 @@ async function runAccountSession(account, configs, sbCatalogMap, runOpts = {}) {
             });
             playerState = huntOut.playerState || playerState;
             spAfter = huntOut.spAfter;
-            hireNote = huntOut.hireNote || "";
         }
 
         await refreshLatestHeros();
@@ -706,7 +760,7 @@ async function runAccountSession(account, configs, sbCatalogMap, runOpts = {}) {
             sp_after: spAfter,
             collected: collectedArr,
             status: "success",
-            summary: (fragSum > 0 ? `Thu thập ${fragSum} mảnh/thuật` : (upgradeNote ? "Hoàn tất tăng bậc" : "Hoàn tất phiên (không có mảnh mới)")) + upgradeNote + hireNote + freeSpNote + buySpNote + plunderNote + arenaNote + arenaCountsNote
+            summary: (fragSum > 0 ? `Thu thập ${fragSum} mảnh/thuật` : (upgradeNote ? "Hoàn tất tăng bậc" : "Hoàn tất phiên (không có mảnh mới)")) + upgradeNote + freeSpNote + buySpNote + plunderNote + arenaNote + arenaCountsNote
         });
         console.log(`\n=== HOÀN TẤT PHIÊN CỦA [${label}] ===`);
     } catch (err) {
