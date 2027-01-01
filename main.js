@@ -670,6 +670,7 @@ async function runAccountSession(account, configs, sbCatalogMap, runOpts = {}) {
             await refreshLatestHeros();
         }
 
+        let hireNote = "";
         if (playerState.sp >= MIN_SP_TO_CONTINUE) {
             const huntOut = await runHuntTargetsAndDefaults({
                 client,
@@ -686,6 +687,7 @@ async function runAccountSession(account, configs, sbCatalogMap, runOpts = {}) {
             });
             playerState = huntOut.playerState || playerState;
             spAfter = huntOut.spAfter;
+            hireNote = huntOut.hireNote || "";
         }
 
         await refreshLatestHeros();
@@ -704,7 +706,7 @@ async function runAccountSession(account, configs, sbCatalogMap, runOpts = {}) {
             sp_after: spAfter,
             collected: collectedArr,
             status: "success",
-            summary: (fragSum > 0 ? `Thu thập ${fragSum} mảnh/thuật` : (upgradeNote ? "Hoàn tất tăng bậc" : "Hoàn tất phiên (không có mảnh mới)")) + upgradeNote + freeSpNote + buySpNote + plunderNote + arenaNote + arenaCountsNote
+            summary: (fragSum > 0 ? `Thu thập ${fragSum} mảnh/thuật` : (upgradeNote ? "Hoàn tất tăng bậc" : "Hoàn tất phiên (không có mảnh mới)")) + upgradeNote + hireNote + freeSpNote + buySpNote + plunderNote + arenaNote + arenaCountsNote
         });
         console.log(`\n=== HOÀN TẤT PHIÊN CỦA [${label}] ===`);
     } catch (err) {

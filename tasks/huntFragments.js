@@ -1,4 +1,5 @@
 const { MIN_SP_TO_CONTINUE, sleep, randomDelayMs, buildSmartExpLineup } = require("../core/gameClient");
+const { createGuildHireManager } = require("./guildHire");
 
 const SYNC_EVERY_FRAGMENTS = 5;
 const REFRESH_EXP_TEAM_EVERY_WINS = 5;
@@ -52,6 +53,7 @@ async function huntTargetAcrossStages({
     needQty,
     minDrop = 1,
     allowReset = true,
+    hireManager = null,
     playerState,
     lineupCsv,
     getLineupCsv,
@@ -196,8 +198,29 @@ async function huntTargetAcrossStages({
         const beforeCmd = isNormal ? "BeforeFight" : "BeforeSpecialFight";
         const activeLineupCsv = (typeof getLineupCsv === "function" ? getLineupCsv() : lineupCsv) || lineupCsv;
 
+        let fightLineupCsv = activeLineupCsv;
+        let hireStr = "";
+        let pickedHire = null;
+        if (hireManager && typeof hireManager.isEnabled === "function" && hireManager.isEnabled()) {
+            const hp = await hireManager.pickForFight(activeLineupCsv, playerState);
+            if (hp && hp.hireStr && hp.lineupCsv) {
+                fightLineupCsv = hp.lineupCsv;
+                hireStr = hp.hireStr;
+                pickedHire = hp.picked || null;
+            }
+        }
+
         probes++;
-        const bRes = await client.postRpc(beforeCmd, [pickedStage, diff, activeLineupCsv, ""]);
+        let bRes = await client.postRpc(beforeCmd, [pickedStage, diff, fightLineupCsv, hireStr]);
+        if (hireStr) {
+            if (bRes.ok && bRes.data && bRes.data.sign) {
+                hireManager.recordBeforeFightSuccess(pickedHire, playerState);
+            } else {
+                // Nếu lỗi có thể do thuê lính (vượt cấp/hết vàng/lính bị thu hồi) -> thử lại 1 lần không thuê lính để tránh đánh dấu nhầm ải hết lượt
+                hireManager.markHireFailed(pickedHire, bRes.error);
+                bRes = await client.postRpc(beforeCmd, [pickedStage, diff, activeLineupCsv, ""]);
+            }
+        }
         if (!bRes.ok || !bRes.data || !bRes.data.sign) {
             exhausted[String(pickedStage)] = true;
             console.log(`[NEXT-STAGE] Ải ${pickedStage} (${ch.name}) hết lượt/bị khóa (${bRes.error || "lỗi"}) -> Chuyển sang ải khác.`);
@@ -369,6 +392,13 @@ async function runHuntTargetsAndDefaults({
     }
 
     computeActiveExpLineup("Bắt đầu săn mảnh");
+    const hireManager = await createGuildHireManager({
+        client,
+        account,
+        configs,
+        supabase,
+        playerState
+    });
 
     // 1. Săn các mục tiêu chính từ Website theo cơ chế 2 vòng thông minh:
     //    - Vòng 1 (Miễn phí - 0 KC): đi hết tất cả các ải mở của TẤT CẢ mục tiêu trước.
@@ -429,6 +459,7 @@ async function runHuntTargetsAndDefaults({
                         needQty: missing,
                         minDrop,
                         allowReset,
+                        hireManager,
                         playerState,
                         lineupCsv: activeLineupCsv,
                         getLineupCsv: () => activeLineupCsv,
@@ -532,6 +563,7 @@ async function runHuntTargetsAndDefaults({
                         needQty: 9999,
                         minDrop,
                         allowReset,
+                        hireManager,
                         playerState,
                         lineupCsv: activeLineupCsv,
                         getLineupCsv: () => activeLineupCsv,
@@ -580,7 +612,7 @@ async function runHuntTargetsAndDefaults({
         }
     }
 
-    return { playerState, spAfter };
+    return { playerState, spAfter, hireNote: hireManager.getSummaryNote() };
 }
 
 module.exports = {
